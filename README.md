@@ -3,52 +3,65 @@
 <p align="center">Keep your place in the paper while you check its references.</p>
 
 <p align="center">
-<a href="https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.0.1.xpi"><img alt="Download version 1.0.1 for Zotero" src="https://img.shields.io/badge/Download-1.0.1%20.xpi-087367?style=for-the-badge"></a>
+<a href="https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.1.0.xpi"><img alt="Download version 1.1.0 for Zotero" src="https://img.shields.io/badge/Download-1.1.0%20.xpi-087367?style=for-the-badge"></a>
 <img alt="Zotero Desktop 10.0.x" src="https://img.shields.io/badge/Zotero-10.0.x-B82C37?style=for-the-badge">
 </p>
 
-When a paper cites **[1], [7], and [12]** in one sentence, what connects those studies? Open the bibliography alongside the passage, group those three entries, and write down what they have in common. Later, build a map of the groups you marked.
+When a paper cites **[1], [7], and [12]** in one sentence, what connects those studies? Select the sentence on the left and the bibliography on the right zooms to those entries. Type `[1], [7], [12] same sample` and a bracket appears beside them in the margin. Later, compare the groups you marked with relations suggested by Claude.
 
 ![Illustrated reading workflow with three references connected to a single passage](workflow.svg)
 
 ## Get started
 
-1. [Download the XPI installer](https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.0.1.xpi). In Firefox, right-click and choose **Save Link As**.
+1. [Download the XPI installer](https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.1.0.xpi). In Firefox, right-click and choose **Save Link As**.
 2. In Zotero Desktop, open **Tools → Plugins → gear → Install Plugin From File…** and choose the downloaded file.
 3. Open a PDF in a tab and click **SHO** on the reader toolbar. The paper stays on the left. The right pane opens near the bibliography.
 
-Reading and annotation work locally without a GitHub account. If you have the personal 1.0.0 build, install 1.0.1 over it once. The plugin ID and local file naming are unchanged.
+Reading and annotation work locally without a GitHub account. Installing 1.1.0 over 1.0.x keeps your notes; the plugin ID and local file naming are unchanged.
 
 ## Try it on a paper
 
 | Control | What you can do |
 | --- | --- |
-| **Text** | Place a memo on either page. Choose its font size and colors. |
-| **Link** | Enter `[1]–[9]` for a bracket or `[1], [7], [12]` for separate arms. Choose **Match references** or click each anchor manually. |
-| **Notes** | Return to the source page, edit a memo, or delete it. |
-| **References** | Check detected entries and record author roles, title, journal, year, material, technique, and measurement conditions. |
-| **Map → Generate map** | Explore references mentioned together in your marked groups. Select a node to see the supporting passages. |
+| **Select text on the left** | Drag over a sentence with citations. The right pane jumps to the cited entries, zooms into them and highlights them. Works with `[3]`, `[1–5]` and with hyperlinked citations, including superscript numbers. Turn it off with **Follow on/off**; restore the zoom with **Reset zoom**. |
+| **Quick link box** | Type `[1]-[5] memo` or `[1], [4], [8] memo` in the toolbar and press Enter. A dash draws one bracket over the range; commas draw an arm to each entry. Brackets sit in the margin left of the reference numbers, one lane and color per group, in both columns of a two-column bibliography. |
+| **Link** | The same input with a live preview, a color and a short tag. Use **Place manually** for entries the scan missed. |
+| **Text** | Click a spot on either page, then type. The note previews in place as you type. Set size, letter spacing, line height, width, bold, serif and colors. Drag a saved note to move it. |
+| **Arrow** | Drag between two points, for example between panels of a figure. Choose one end, both ends or a plain line, add a label in the middle, curve it, or make it dashed. |
+| **Notes** | Return to the source page, edit a mark or delete it. |
+| **References** | Check detected entries, record author roles and experimental details, and rescan the PDF. |
+| **Map** | Build a circular map of your own links. Optionally generate AI relations with Claude and switch each layer on or off. |
 | **Review** | Write a daily log and prepare an editable review. GitHub sync and public publishing are optional. |
 
-For example, a spectroscopy reference might record **Bi2212-OP78** as the material, **time-resolved ARPES** as the technique, and **10 K, 70 meV pump** as the conditions. You supply the experimental details and verify author roles.
+### Writing math without `$`
+
+Notes, link memos and arrow labels format as you type. `B_1g` becomes B<sub>1g</sub>, `k_F` becomes k<sub>F</sub>, `cm^-1` becomes cm<sup>-1</sup>, and `e^(iωt)` puts the whole bracket in the superscript. Greek names such as `alpha`, `Delta_0` and `Gamma` become α, Δ<sub>0</sub> and Γ, and `->`, `<->`, `<=`, `>=`, `+-`, `~=` become →, ↔, ≤, ≥, ±, ≈. `hbar`, `nabla`, `partial`, `infty`, `deg`, `angstrom`, `uparrow` and `downarrow` work too. A row of symbol buttons inserts the rest. Untick **Auto math** for a note that should stay literal.
 
 ### What the map means
 
-An edge joins two reference numbers you marked in the same group. Thicker lines indicate repeated pairings. This is a map of your reading of one paper. It cannot establish whether the cited papers cite each other. Regenerate the map after editing groups or references.
+A solid line joins two reference numbers you marked in the same group. Thicker lines indicate repeated pairings. A dashed line is an AI suggestion, colored by type: builds on, theory for, reviews, same method, same system, supports, contrasts. Directed types carry an arrowhead. Node colors show the AI themes. Select a node to see the passages, the pages where it is cited and the reasons Claude gave.
+
+Your map describes your reading of one paper. AI relations are suggestions drawn from the reference list and the sentences that cite each entry; check them against the papers.
+
+### AI relations with Claude (optional)
+
+Choose **Map → Generate AI relations** and enter an [Anthropic API key](https://console.anthropic.com/settings/keys). Requests go straight from Zotero to `api.anthropic.com` and are billed to your Anthropic account. The request contains the paper title, the detected reference list, your reference details and the citing sentences from the PDF; it does not include your memos or daily log. The key is kept in memory unless you choose to remember it, in which case it is stored unencrypted in Zotero preferences. **Forget API key** removes it. The model name next to the button defaults to `claude-sonnet-5-6` and can be changed.
 
 ### Where your data goes
 
 - **Local by default.** Overlays and drafts live in your Zotero profile. The plugin leaves the PDF unchanged. Back up your `sho-*.json` files.
-- **Optional private sync.** Daily entries and visited pages go to your own private repository. Finalizing also saves a private copy of the review, map and passage memos.
-- **Explicit public publishing.** Check the title, preview, reference index and optional map before choosing **Generate & publish publicly**. Daily entries and private memo text are excluded from the generated preview. Publishing again replaces the same review when the paper identifier is unchanged.
+- **Optional private sync.** Daily entries and visited pages go to your own private repository. Finalizing also saves a private copy of the review, both maps and passage memos.
+- **Explicit public publishing.** Check the title, preview, reference index and the maps you tick before choosing **Generate & publish publicly**. AI relations are only published if you tick them, and they are labelled as AI-suggested. Daily entries and private memo text are excluded. Publishing again replaces the same review when the paper identifier is unchanged.
 
 [Set up optional GitHub sync and publishing](GITHUB.md) · [Report an issue](https://github.com/sehyunphy/Zotero-paper-reader-SHO/issues/new)
 
 ## Compatibility and testing
 
-Tested in headless Zotero 10.0.11 on Linux with a synthetic PDF. The test detected 12 references, connected three nonconsecutive entries, added a range and a text box, and restored all three marks after reopening. GitHub operations were tested with simulated responses. Windows, macOS and live end-to-end publishing still need testing.
+1.0.1 was tested in headless Zotero 10.0.11 on Linux with a synthetic PDF.
 
-Numbered references work best with a PDF text layer. For scanned pages, unusual numbering or complex columns, use **References → Set right page** and **Link → Place manually**. Marks are specific to a PDF layout and pane. The reader uses Zotero internals that may change in later versions.
+1.1.0 has been tested in a simulated reader: the plugin code ran against a mock of Zotero's reader, PDF.js and file APIs, covering reference detection in a two-column bibliography, quick links, live notes, dragging, arrows, selection-driven focus through bracket text and hyperlink destinations, both map layers with a mocked Claude response, and the review preview. It has not yet been checked in a live Zotero window. Please report anything that looks off.
+
+Selection follow uses Zotero's text selection popup event and the PDF's own link annotations. Numbered references work best with a PDF text layer. For scanned pages, unusual numbering or complex columns, use **References → Set right page**, **Rescan PDF** and **Link → Place manually**. Marks are specific to a PDF layout and pane. The reader uses Zotero internals that may change in later versions.
 
 ## Build locally
 
