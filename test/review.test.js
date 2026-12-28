@@ -12,21 +12,22 @@ const themes=[
 ]
 const refs={};for(let n=1;n<=158;n++)refs[n]={raw:n===53?'Vishik, I. M. et al. Phase competition in trisected superconducting dome. PNAS 109, 18332 (2012)':'Author '+n}
 const p={id:'a'.repeat(64),title:'Energy gaps in high-transition-temperature cuprate superconductors',authors:'Hashimoto et al.',journal:'Nature Physics',year:'2014',doi:'10.1038/nphys3009',refs,
- marks:[{page:3,nums:[1,7,12],text:'Compare pump energies.\nUseful for my Tr-ARPES pump-energy scan.',label:'[1], [7], [12]'},{page:5,nums:[],text:'plain memo, not a group'}],
+ marks:[{kind:'link',page:3,nums:[1,7,12],text:'Compare pump energies.\nUseful for my Tr-ARPES pump-energy scan.',label:'[1], [7], [12]'},{kind:'text',page:5,nums:[],text:'plain memo, not a group'}],
  summary:'A review of how ARPES separates the pseudogap from superconductivity in Bi2212.',
- ai:{keyFindings:['The antinodal gap persists above Tc and deviates from a simple d-wave form (Fig. 2).','A phase transition at T* points to a pseudogap order distinct from superconductivity (Fig. 4).','Superconductivity and the pseudogap compete, giving a re-entrant phase diagram below Tc (Fig. 6).'],
-  themes:themes.map(([title,refs,summary])=>({title,refs,summary})),
-  readNext:[{ref:53,label:'Vishik et al., PNAS 2012',why:'Source of the p = 0.076 and 0.19 boundaries; closest to your Bi2212 doping work.'}],
+ ai:{findings:['The antinodal gap persists above Tc and deviates from a simple d-wave form (Fig. 2).','A phase transition at T* points to a pseudogap order distinct from superconductivity (Fig. 4).','Superconductivity and the pseudogap compete, giving a re-entrant phase diagram below Tc (Fig. 6).'],
+  clusters:themes.map(([label,refs,summary])=>({label,refs,summary})),relations:[],uses:{},
+  readNext:[{ref:53,why:'Source of the p = 0.076 and 0.19 boundaries; closest to your Bi2212 doping work.'}],
   followUps:[{title:'Direct spectroscopic evidence for phase competition between the pseudogap and superconductivity',cite:'Hashimoto et al., Nature Materials, 2015, 400 citations',doi:'10.1038/nmat4116'}]}}
 let n=0;const t=(name,fn)=>{fn();n++;console.log('ok',name)}
 let draft
 t('draft has key findings, combined numbered list, read next — and no reference dump',()=>{
- draft=ctx.draftText(p)
+ draft=ctx.summarize(p)
  assert.ok(draft.includes('## Key findings')&&draft.includes('## Reference annotations (AI generated & by myself)')&&draft.includes('## Read next'))
  assert.ok(/^1\. Cuprate background and ARPES technique \[1\] \[2\]/m.test(draft))
  assert.ok(/^7\. Compare pump energies\. \[1\] \[7\] \[12\] Useful for my Tr-ARPES pump-energy scan\. \(mine, p\. 3\)$/m.test(draft),draft)
  assert.ok(!/\[9\] \u2014/.test(draft)&&!draft.includes('REFERENCE INDEX')&&!draft.includes('plain memo'))
- assert.ok(draft.includes('- [53] Vishik et al., PNAS 2012 \u2014')&&draft.includes('Newer: Direct spectroscopic evidence'))
+ assert.ok(/^- \[53\] .*Vishik.* \u2014 Source of the p = 0.076/m.test(draft)&&draft.includes('Newer: Direct spectroscopic evidence'),draft.split('## Read next')[1])
+ assert.ok(!draft.includes('## Reference index')&&ctx.summarize(p,true).includes('## Reference index'))
 })
 t('parse the (edited) draft back into groups',()=>{
  const {groups,blocks}=ctx.parseDraft(draft)
@@ -63,11 +64,20 @@ t('map: every reference placed once, hubs for all 7 groups, dashed lines for sha
  const cell=+svg.match(/<rect x="[\d.]+" y="[\d.]+" width="(\d+)"/)[1]+12
  assert.ok([...svg.matchAll(/font-size="13" font-weight="600"[^>]*>([^<]*)</g)].every(m=>m[1].length*7.1<=cell-20),'labels fit their cell')
 })
-t('AI reply parsing keeps only real reference numbers',()=>{
- const o=ctx.parseAI('```json\n{"key_findings":["A","B"],"themes":[{"title":"T","refs":[1,2,999,"3"],"summary":"S [x]"}],"read_next":[{"ref":53,"label":"L","why":"W"},{"ref":900}]}\n```',p)
- assert.deepStrictEqual(Array.from(o.themes[0].refs),[1,2,3]); assert.strictEqual(o.themes[0].summary,'S x'); assert.strictEqual(o.readNext.length,1)
- const pr=ctx.aiPrompt(p,'[page 1] text with [1] and [7]')
- assert.ok(pr.user.includes('between 1 and 158')&&pr.user.includes('Compare pump energies')&&pr.user.includes('[53] Vishik')&&pr.system.includes('JSON'))
+t('Claude reading also returns key findings and read-next, limited to real references',()=>{
+ const nums=Array.from({length:158},(_,i)=>i+1)
+ const pr=ctx.aiPrompt(p,nums,'[[page 1]] text with [1] and [7]',null)
+ assert.ok(pr.includes('"findings"')&&pr.includes('"read_next"')&&pr.includes('"clusters"')&&pr.includes('"relations"'))
+ const ai=ctx.cleanAI({clusters:[{label:'T',refs:[1,2,999],summary:'S'}],relations:[],findings:['A  finding (Fig. 2).','',7],read_next:[{ref:53,why:'W'},{ref:900,why:'x'},{ref:53,why:'dup'}]},nums,'claude-sonnet-5-6','')
+ assert.deepStrictEqual(Array.from(ai.clusters[0].refs),[1,2])
+ assert.deepStrictEqual(Array.from(ai.findings),['A finding (Fig. 2).','7'])
+ assert.strictEqual(ai.readNext.length,1); assert.strictEqual(ai.readNext[0].ref,53)
+})
+t('optional AI relations section is appended after the review',()=>{
+ const withRel={...p,ai:{...p.ai,model:'claude-sonnet-5-6',relations:[{from:1,to:7,type:'supports',reason:'same pump',page:3,verified:true}]}}
+ const h=ctx.makePublic(withRel,ctx.summarize(withRel),{map:true,ai:withRel.ai})
+ assert.ok(h.indexOf('AI-suggested relations')>h.indexOf('<h2>Read next'))
+ assert.ok(!ctx.makePublic(withRel,ctx.summarize(withRel),{map:true}).includes('AI-suggested relations'))
 })
 t('escaping: a hostile caption or title cannot inject HTML',()=>{
  const h=ctx.makePublic({...p,title:'X <script>'},'1. Bad <img src=x onerror=1> [1] {{site}} (AI)',{map:true,figures:[{src:'/a.png',caption:'"><script>alert(1)</script>'}]})
