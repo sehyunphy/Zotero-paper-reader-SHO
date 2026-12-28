@@ -1,4 +1,4 @@
-const XHTML='http://www.w3.org/1999/xhtml',SVGNS='http://www.w3.org/2000/svg'
+const XHTML='http://www.w3.org/1999/xhtml',SVGNS='http://www.w3.org/2000/svg',SCAN_V=2
 let owner=''
 function account(login){
  if(!/^[a-z0-9][a-z0-9-]{0,38}$/i.test(login||''))throw Error('Invalid GitHub user.')
@@ -69,16 +69,88 @@ function fmtNums(nums,range){
  if(range&&nums.length>1)return '['+nums[0]+']–['+nums.at(-1)+']'
  return '['+nums.join('], [')+']'
 }
+// "[3]", "[1–5]" and, as in Science, "(1–4)" or "(22, 23)"; years like (2015) are skipped
 function textCites(text){
  let out=new Set()
- for(let m of String(text||'').matchAll(/\[([^\[\]]{1,80})\]/g)){
-  if(!/^[\d\s,;–—−~\-]+$/.test(m[1]))continue
-  try{for(let n of citations(m[1]))out.add(n)}catch{}
+ for(let m of String(text||'').matchAll(/\[([^\[\]]{1,80})\]|\(([^()]{1,80})\)/g)){
+  let body=m[1]??m[2]
+  if(!/^[\d\s,;–—−~\-]+$/.test(body)||m[2]!=null&&/\d{4}/.test(body))continue
+  try{for(let n of citations(body))out.add(n)}catch{}
   if(out.size>60)break
  }
  return [...out].sort((a,b)=>a-b)
 }
 function cleanRaw(s){return String(s||'').replace(/^\s*(?:\[\s*\d{1,4}\s*\]|\(\s*\d{1,4}\s*\)|\d{1,4}\s*[.)])\s*/,'').replace(/\s+/g,' ').trim()}
+
+// ---------- reading a reference entry: authors, title, journal, year ----------
+const PERSON=/^(?:\p{Lu}\p{Ll}?\.(?:\s?-?\p{Lu}\p{Ll}?\.)*\s?)+(?:(?:van|von|de|der|den|da|di|le|la|du|dos|del|ten)\s+)*\p{Lu}[\p{L}'’\-]+(?:\s\p{Lu}[\p{L}'’\-]+)?(?:\s+(?:Jr\.?|II|III))?(?:\s+et\s+al\.?)?$|^\p{Lu}[\p{L}'’\-]+(?:\s+\p{Lu}[\p{L}'’\-]+)?\s+et\s+al\.?$/u
+function parseRef(raw){
+ let s=cleanRaw(raw),o={raw:s,authors:'',list:[],first:'',short:'',title:'',journal:'',volume:'',pages:'',year:'',doi:''}
+ let d=s.match(/\b(10\.\d{4,9}\/[^\s"<>]+)/);if(d)o.doi=d[1].replace(/[.,;)\]]+$/,'')
+ let pre=s.replace(/\b(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)\S+/gi,'').trim()
+ let t=pre.match(/(\d{1,5}[A-Z]?)\s*,\s*([A-Za-z]{0,2}\d+[A-Za-z]?(?:\s*[–\-]\s*[A-Za-z]{0,2}\d+[A-Za-z]?)?)\s*\((?:[^()]{0,40}?,\s*)?(\d{4})[a-z]?\)/)
+ if(t){o.volume=t[1];o.pages=t[2].replace(/\s+/g,'');o.year=t[3];pre=pre.slice(0,t.index)}
+ else{let y=pre.match(/\((?:[^()]{0,60}?,\s*)?((?:18|19|20)\d{2})[a-z]?\)/)||pre.match(/\b((?:19|20)\d{2})[a-z]?\b/);if(y){o.year=y[1];pre=pre.slice(0,y.index)}}
+ pre=pre.replace(/[\s,;:]+$/,'')
+ let q=pre.match(/[“"]([^”"]{8,})[”"]/),ti=-1,te=-1
+ if(q){o.title=q[1].replace(/[\s,.]+$/,'');ti=q.index;te=q.index+q[0].length}
+ else for(let m of pre.matchAll(/(?:\b\p{Lu}\.|et al\.)\s+(\p{Lu}[^]*?)\.\s+(?=\p{Lu})/gu)){
+  let w=m[1].split(/\s+/);if(w.length>=4&&!/\bet al\b/.test(m[1])&&w.filter(x=>/^\p{Ll}{2,}/u.test(x)).length>=2){o.title=m[1];ti=m.index+m[0].indexOf(m[1]);te=m.index+m[0].length}
+ }
+ if(ti>=0){
+  o.authors=pre.slice(0,ti).replace(/[\s,;:]+$/,'')
+  o.journal=pre.slice(te).replace(/^[\s,.;:]+/,'').replace(/^in\s+/i,'')
+ }else{
+  let segs=pre.split(/,\s*/).map(x=>x.trim()).filter(Boolean),k=0
+  while(k<segs.length&&PERSON.test(segs[k].replace(/^(?:and|&)\s+/,'')))k++
+  o.authors=segs.slice(0,k).join(', ')
+  let rest=segs.slice(k)
+  if(t&&rest.length){o.journal=rest.pop();if(rest.length)o.title=rest.join(', ').replace(/^in\s+/i,'')}
+  else if(rest.length){let x=rest.join(', ').replace(/^in\s+/i,'').replace(/\s*\([^)]*$/,'').replace(/[\s.]+$/,'').trim();if(x.length>6)o.title=x}
+ }
+ if(o.journal.length>90){o.title=o.title||o.journal;o.journal=''}
+ let au=o.authors.replace(/\s+et\s+al\.?$/,'')
+ o.list=/^\p{Lu}[\p{L}'’\-]+,\s*\p{Lu}\./u.test(au)
+  ?(au.match(/\p{Lu}[\p{L}'’\-]+(?:\s+\p{Lu}[\p{L}'’\-]+)*,\s*(?:\p{Lu}\.\s?-?)+/gu)||[]).map(x=>{let [sur,ini]=x.split(/,\s*/);return ini.trim()+' '+sur})
+  :au.split(/,\s*(?:and\s+|&\s*)?|\s+(?:and|&)\s+/).map(x=>x.trim()).filter(Boolean)
+ o.first=o.list[0]||''
+ o.short=!o.list.length?'':o.list.length>3||/et\s+al/.test(o.authors)?o.first+' et al.':o.list.join(', ')
+ return o
+}
+function refInfo(p,n){
+ let r=p.refs?.[n]||{},g=parseRef(r.raw||p.anchors?.[n]?.raw||''),c=r.cr||{}
+ let list=c.authors?.length?c.authors:g.list
+ let short=c.authors?.length?(list.length>3?list[0]+' et al.':list.join(', ')):g.short
+ return {n,raw:g.raw,authors:short,first:list[0]||'',title:r.title||c.title||g.title,journal:r.journal||c.journal||g.journal,volume:g.volume||c.volume||'',pages:g.pages||c.page||'',year:r.year||c.year||g.year,doi:r.doi||g.doi||''}
+}
+function refURL(i){
+ if(i.doi)return 'https://doi.org/'+i.doi
+ let q=i.title?i.title+' '+(i.first||''):i.raw
+ return 'https://scholar.google.com/scholar?q='+encodeURIComponent(q.trim())
+}
+function refLine(p,n){
+ let i=refInfo(p,n),src=[i.journal,i.volume].filter(Boolean).join(' ')+(i.pages?', '+i.pages:'')
+ let s=[i.authors,i.title,src].filter(Boolean).join(', ')
+ if(s&&i.year)s+=' ('+i.year+')'
+ return s||i.raw||'—'
+}
+async function crossref(raw){
+ let res=await fetch('https://api.crossref.org/works?rows=1&select=DOI,title,container-title,short-container-title,author,issued,volume,page&query.bibliographic='+encodeURIComponent(raw.slice(0,300)),{credentials:'omit',cache:'no-store'})
+ if(!res.ok)throw Error('Crossref returned '+res.status+'. Try again later.')
+ return (await res.json())?.message?.items?.[0]||null
+}
+function crossrefMatch(it,g){
+ if(!it?.DOI)return null
+ let norm=s=>String(s||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
+ let year=it.issued?.['date-parts']?.[0]?.[0],fam=it.author?.[0]?.family
+ if(!g.year&&!fam)return null
+ if(g.year&&year&&String(year)!==g.year)return null
+ if(fam&&!norm(g.raw).includes(norm(fam)))return null
+ if(g.volume&&it.volume&&String(it.volume)!==g.volume)return null
+ let ini=given=>String(given||'').split(/\s+/).filter(Boolean).map(w=>w.split('-').map(x=>x[0]?x[0]+'.':'').join('-')).join(' ')
+ let strip=s=>String(s||'').replace(/<[^>]+>/g,'').replace(/\s+/g,' ').trim()
+ return {doi:it.DOI,cr:{title:strip(it.title?.[0]),journal:strip(it['short-container-title']?.[0]||it['container-title']?.[0]),year:year?String(year):'',volume:String(it.volume||''),page:String(it.page||''),authors:(it.author||[]).map(a=>[ini(a.given),a.family||a.name||''].filter(Boolean).join(' ')).filter(Boolean)}}
+}
 
 // ---------- intuitive math: B_1g, k^2, alpha, Delta_0, ->, <= ----------
 const GREEK={alpha:'α',beta:'β',gamma:'γ',delta:'δ',epsilon:'ε',varepsilon:'ε',zeta:'ζ',eta:'η',theta:'θ',vartheta:'ϑ',iota:'ι',kappa:'κ',lambda:'λ',mu:'μ',nu:'ν',xi:'ξ',omicron:'ο',pi:'π',rho:'ρ',sigma:'σ',tau:'τ',upsilon:'υ',phi:'φ',varphi:'ϕ',chi:'χ',psi:'ψ',omega:'ω',Gamma:'Γ',Delta:'Δ',Theta:'Θ',Lambda:'Λ',Xi:'Ξ',Pi:'Π',Sigma:'Σ',Upsilon:'Υ',Phi:'Φ',Psi:'Ψ',Omega:'Ω',
@@ -135,15 +207,15 @@ function summarize(p,include=true){
  if(!include||!Object.keys(p.refs).length)return rows.join('\n\n')
  rows.push('', 'REFERENCE INDEX')
  for(let n of Object.keys(p.refs).sort((a,b)=>a-b)){
-  let r=p.refs[n]
-  rows.push('['+n+'] '+(r.title||cleanRaw(r.raw)||'—'))
-  for(let [key,name] of Object.entries(fields))if(key!=='title'&&r[key])rows.push('    '+name+' · '+r[key])
+  let r=p.refs[n],i=refInfo(p,n)
+  rows.push('['+n+'] '+refLine(p,n)+(i.doi?'  https://doi.org/'+i.doi:''))
+  for(let [key,name] of Object.entries(fields))if(!['title','journal','year'].includes(key)&&r[key])rows.push('    '+name+' · '+r[key])
  }
  return rows.filter(x=>x!=null).join('\n')
 }
 function kindOf(a){return a.kind||(a.nums?.length?'link':'text')}
 function graphData(p){
- return {numbers:Object.keys(p.refs).map(Number),groups:p.marks.filter(a=>kindOf(a)==='link'&&a.nums.length).map(a=>({nums:a.nums,page:a.page,color:a.color,text:a.text,label:a.label}))}
+ return {numbers:Object.keys(p.refs).map(Number),groups:p.marks.filter(a=>kindOf(a)==='link'&&a.nums.length).map(a=>({nums:a.nums,page:a.page,text:a.text,label:a.label}))}
 }
 const REL={
  builds_on:['Builds on','#e8912d',true,'builds on'],
@@ -154,7 +226,6 @@ const REL={
  supports:['Supports','#2e9e5b',false,'agrees with'],
  contrasts:['Contrasts','#d64545',false,'contrasts with']}
 const CLUSTER=['#8fd3c7','#f7b7a3','#b9c6f2','#f3d98b','#cfb3e8','#a8d8a0','#f2a7c3','#d5d5d5']
-const PALETTE=['#d24b32','#2f7fd1','#1f9d6b','#a24fc7','#e08a00','#0b8fa3','#c2185b','#6b7f12']
 function hex(c,d){return /^#[0-9a-f]{6}$/i.test(c||'')?c:d}
 
 // ---------- map drawing (Zotero panel) ----------
@@ -187,7 +258,7 @@ function drawGraph(doc,box,data,opts={}){
   Object.assign(st,{mine,ai:showAI,type,focus})
   let groups=mine?data.groups.filter(g=>!focus||g.nums.includes(focus)):[],me=new Map()
   for(let g of groups)for(let a of g.nums)for(let b of g.nums)if(a<b&&(!focus||a===focus||b===focus)){
-   let k=a+'-'+b,o=me.get(k)||{a,b,count:0,color:g.color};o.count++;me.set(k,o)
+   let k=a+'-'+b,o=me.get(k)||{a,b,count:0};o.count++;me.set(k,o)
   }
   let rels=showAI?(ai.relations||[]).filter(x=>REL[x.type]&&(type==='all'||x.type===type)&&(!focus||x.from===focus||x.to===focus)):[]
   let clusterOf=new Map()
@@ -203,7 +274,7 @@ function drawGraph(doc,box,data,opts={}){
   for(let e of me.values()){
    if(!pos.has(e.a)||!pos.has(e.b))continue
    let p1=pos.get(e.a),p2=pos.get(e.b)
-   let l=sv('path',canvas,{d:dpath(p1,p2,bend(p1,p2,.42)),fill:'none',stroke:hex(e.color,'#82d3dd'),'stroke-opacity':focus?.95:.6,'stroke-width':Math.min(6,1+e.count),'stroke-linecap':'round'})
+   let l=sv('path',canvas,{d:dpath(p1,p2,bend(p1,p2,.42)),fill:'none',stroke:'#82d3dd','stroke-opacity':focus?.95:.6,'stroke-width':Math.min(6,1+e.count),'stroke-linecap':'round'})
    sv('title',l,{}).textContent='My link: ['+e.a+'] and ['+e.b+'], '+e.count+' passage(s)'
   }
   for(let x of rels){
@@ -229,18 +300,18 @@ function drawGraph(doc,box,data,opts={}){
   if(focus){
    el('p',detail,'['+focus+'] '+(opts.label?.(focus)||'')).style.fontWeight='600'
    let row=el('div',detail,'','row'),pages=opts.cites?.[focus]
-   if(opts.focusRef)el('button',row,'Show in bibliography').addEventListener('click',()=>Promise.resolve(opts.focusRef(focus)).catch(()=>{}))
-   if(pages?.length){row.append(doc.createTextNode('Cited on'));for(let pg of pages.slice(0,12))el('button',row,'p. '+pg).addEventListener('click',()=>opts.go?.(pg))}
+   if(opts.focusRef)el('button',row,'Show in bibliography','ghost').addEventListener('click',()=>Promise.resolve(opts.focusRef(focus)).catch(()=>{}))
+   if(pages?.length){row.append(doc.createTextNode('Cited on'));for(let pg of pages.slice(0,12))el('button',row,'p. '+pg,'ghost').addEventListener('click',()=>opts.go?.(pg))}
   }
   if(groups.length){
    el('h3',detail,'My links')
-   for(let g of groups){let row=el('p',detail),b=el('button',row,'p. '+g.page+' · '+g.label);b.addEventListener('click',()=>opts.go?.(g.page));row.append(doc.createTextNode('  '+plainMath(g.text||'')))}
+   for(let g of groups){let row=el('p',detail),b=el('button',row,'p. '+g.page+' · '+g.label,'ghost');b.addEventListener('click',()=>opts.go?.(g.page));row.append(doc.createTextNode('  '+plainMath(g.text||'')))}
   }
   if(showAI){
    if(focus&&rels.length){
     el('h3',detail,'AI relations')
     for(let x of rels){
-     let other=x.from===focus?x.to:x.from,row=el('p',detail),b=el('button',row,'['+other+']')
+     let other=x.from===focus?x.to:x.from,row=el('p',detail),b=el('button',row,'['+other+']','ghost')
      b.addEventListener('click',()=>{sel.value=other;paint()})
      row.append(doc.createTextNode('  '+(x.from===focus?'This':'['+x.from+']')+' '+REL[x.type][3]+' '+(x.to===focus?'this':'['+x.to+']')+'. '+x.reason))
     }
@@ -261,7 +332,7 @@ function drawGraph(doc,box,data,opts={}){
 const AI_SYSTEM='You analyse the reference list of one scientific paper and propose how the cited works relate to each other. Use only the text you are given. Never invent results, years or authors. Reply with a single JSON object and nothing else.'
 function aiPrompt(p,nums,cites){
  let refs=nums.map(n=>{
-  let r=p.refs[n]||{},bits=[cleanRaw(r.raw||p.anchors?.[n]?.raw||''),r.title&&'Title: '+r.title,r.year&&'Year: '+r.year,r.material&&'Material: '+r.material,r.technique&&'Technique: '+r.technique,r.conditions&&'Conditions: '+r.conditions].filter(Boolean)
+  let r=p.refs[n]||{},bits=[refLine(p,n),r.material&&'Material: '+r.material,r.technique&&'Technique: '+r.technique,r.conditions&&'Conditions: '+r.conditions].filter(Boolean)
   return '['+n+'] '+(bits.join(' | ')||'(no text detected)')
  }).join('\n')
  let lines=[],budget=42000,ok=new Set(nums)
@@ -414,40 +485,82 @@ function shutdown(){
 }
 async function hash(s){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),n=>n.toString(16).padStart(2,'0')).join('')}
 function app(v){return v?._iframeWindow?.PDFViewerApplication}
+
+// Finds the main paper's numbered reference list. Supplementary material after it,
+// with its own heading or a list that restarts at 1, is ignored.
+const REF_HEAD=/^(references(\s+and\s+notes)?|notes\s+and\s+references|references\s+cited|bibliography|literature\s+cited|works\s+cited)\s*:?$/i
+const SUPP_HEAD=/^(supplementary|supplemental)\s+(materials?|information|text|methods|notes|data|figures?|tables?|references)\b|^supporting\s+information\b|^appendix\b/i
 async function scan(pdf,stop){
- let data={},start=0
- for(let i=pdf.numPages;i>=1&&!stop();i--){
+ let events=[],texts=new Map()
+ for(let i=1;i<=pdf.numPages&&!stop();i++){
   let obj=await pdf.getPage(i),page=obj.wrappedJSObject||obj,vp=page.getViewport({scale:1}),content=await page.getTextContent(),items=(content.wrappedJSObject||content).items
-  let found=0,head=false,cache=[]
+  let cands=[],other=[],heads=[]
   for(let j=0;j<items.length;j++){
-   let a=items[j],s=a.str?.trim()||''
-   if(/^(references|bibliography|literature cited|works cited)\s*:?$/i.test(s)){head=true;found=0;cache.length=0}
-   if(!s)continue
-   let m=s.match(/^\[\s*(\d{1,4})\s*\]|^(\d{1,3})[.)]\s+(?=[A-Z])/)
-   if(!m&&s==='[')m=items.slice(j,j+4).map(t=>t.str).join('').match(/^\[(\d{1,4})\]/)
-   if(!m){
-    let last=cache.at(-1)
-    if(last&&last.raw.length<340)last.raw=(last.raw+' '+s).slice(0,340)
-    continue
+   let a=items[j],s=a.str?.trim()||'';if(!s)continue
+   let v=vp.convertToViewportPoint(a.transform[4],a.transform[5]),x=v[0]/vp.width,y=v[1]/vp.height
+   if(REF_HEAD.test(s)){heads.push({type:'ref',x,y});continue}
+   if(s.length<90&&SUPP_HEAD.test(s)){heads.push({type:'supp',x,y});continue}
+   let m=s.match(/^\[\s*(\d{1,4})\s*\]/)||s.match(/^(\d{1,3})\.(?=\s|$)/)
+   if(!m&&s==='['){let t=items.slice(j,j+4).map(t=>t.str).join('').match(/^\[\s*(\d{1,4})\s*\]/);if(t)m=t}
+   let n=m?+m[1]:0
+   if(n&&!s.startsWith('[')){
+    let rest=s.slice(m[0].length).trim(),next=rest||(items[j+1]?.str||'').trim()||(items[j+2]?.str||'').trim()
+    if(!/^[\p{L}“"(]/u.test(next))n=0
    }
-   let n=+(m[1]||m[2]);if(!n)continue
-   let [x,y]=vp.convertToViewportPoint(a.transform[4],a.transform[5])
-   cache.push({n,page:i,x:x/vp.width,y:y/vp.height,raw:s.slice(0,340)});found++
+   if(n)cands.push({n,page:i,x,y,raw:s.slice(0,340)});else other.push({s,x,y})
   }
-  if(head||found>=2||found&&start===i+1){
-   for(let a of cache)data[a.n]=a
-   start=i
-  }
-  if(head||cache.some(a=>a.n===1)&&found>=2)break
+  let xs=cands.map(c=>c.x).sort((a,b)=>a-b),cols=[]
+  for(let x of xs)if(!cols.length||x-cols.at(-1)>.2)cols.push(x);else cols[cols.length-1]=Math.max(cols.at(-1),x)
+  let col=x=>{let k=0;for(let i=0;i<cols.length;i++)if(x>=cols[i]-.12)k=i;return k}
+  for(let c of cands)c.col=col(c.x)
+  for(let h of heads)events.push({...h,page:i,col:col(h.x)})
+  for(let c of cands)events.push({type:'cand',page:i,col:c.col,y:c.y,c})
+  texts.set(i,{other,col})
  }
- return {data,start}
+ events.sort((a,b)=>a.page-b.page||a.col-b.col||a.y-b.y)
+ let runs=[],cur=null,headSeen=false,suppSeen=false
+ for(let e of events){
+  if(e.type==='ref'){headSeen=true;continue}
+  if(e.type==='supp'){if(cur&&cur.list.length>=3)suppSeen=true;cur=null;continue}
+  let c=e.c
+  if(c.n===1){cur={list:[c],afterHead:headSeen,supp:suppSeen};runs.push(cur);continue}
+  if(!cur)continue
+  let last=cur.list.at(-1)
+  if(c.page-last.page>1){cur=null;continue}
+  if(c.n>last.n&&c.n-last.n<=3)cur.list.push(c)
+ }
+ let good=runs.filter(r=>r.list.length>=3),main=good.filter(r=>!r.supp)
+ let pick=main.find(r=>r.afterHead)||main.sort((a,b)=>b.list.length-a.list.length)[0]||good[0]||runs.filter(r=>r.list.length>=2).sort((a,b)=>b.list.length-a.list.length)[0]
+ if(!pick)return {data:{},start:0,supp:false}
+ // attach each line of text to the entry above it in the same column
+ let byPage=new Map()
+ for(let c of pick.list)(byPage.get(c.page)||byPage.set(c.page,[]).get(c.page)).push(c)
+ for(let [pg,list] of byPage){
+  let {other,col}=texts.get(pg),lines=new Map(list.map(c=>[c,[]]))
+  for(let t of other){
+   let k=col(t.x),own=list.filter(c=>c.col===k&&c.y<=t.y+.004).sort((a,b)=>b.y-a.y)[0]
+   if(!own||t.y-own.y>.14)continue
+   let next=list.filter(c=>c.col===k&&c.y>own.y+.002).sort((a,b)=>a.y-b.y)[0]
+   if(next&&t.y>next.y-.003)continue
+   lines.get(own).push(t)
+  }
+  for(let [c,ts] of lines){
+   ts.sort((a,b)=>a.y-b.y||a.x-b.x)
+   let lastY=c.y,parts=[c.raw]
+   for(let t of ts){if(t.y-lastY>.03)break;parts.push(t.s);lastY=t.y}
+   c.raw=parts.join(' ').replace(/\s+/g,' ').slice(0,400)
+  }
+ }
+ let data={}
+ for(let c of pick.list)data[c.n]={n:c.n,page:c.page,x:c.x,y:c.y,raw:c.raw}
+ return {data,start:pick.list[0].page,supp:runs.some(r=>r!==pick&&(r.supp||r.list.length>=3))||suppSeen}
 }
-const TEXT_STYLE={size:15,spacing:0,lh:1.25,width:30,bold:false,font:'sans',ink:'#154f61',color:'#d24b32',bg:true,math:true}
-const ARROW_STYLE={head:'end',color:'#e0452b',width:2.5,size:12,bend:0,dash:false,math:true}
+const TEXT_STYLE={size:15,spacing:0,lh:1.3,width:32,bold:false,font:'sans',math:true}
+const ARROW_STYLE={head:'end',width:1.6,size:12,bend:0,dash:false,math:true}
+const FONTS={sans:'system-ui,-apple-system,"Segoe UI",sans-serif',serif:'Georgia,"Times New Roman",serif'}
 function stored(k,base){try{return {...base,...JSON.parse(pref(k,'{}'))}}catch{return {...base}}}
 const clamp01=v=>Math.min(1,Math.max(0,v))
 const overlap=(a,b)=>Math.min(a[2],b[2])-Math.max(a[0],b[0])>-1.5&&Math.min(a[3],b[3])-Math.max(a[1],b[1])>-1.5
-function letters(k){return (k>=26?letters(Math.floor(k/26)-1):'')+String.fromCharCode(65+k%26)}
 
 async function openSHO(reader){
  let r=reader._internalReader,doc=reader._iframeWindow.document,w=Zotero.getMainWindow()
@@ -461,34 +574,70 @@ async function openSHO(reader){
  p.days??={};p.refs??={};p.marks??=[];p.dirty??=[];p.anchors??={}
  p.title=item.getField('title')||'Untitled paper';p.authors=item.getField('firstCreator')||'';p.doi=doi;p.total=pdf.numPages
  let old=r.splitType,oldSize=r._state.splitSize,dead=false,interval,delay,queue=Promise.resolve(),armed=null,bound=new Map(),busy=false
- let draft=null,flash=null,focusList=[],zoomBefore=null,lastRight=false,lastSel='',linkCache=new Map(),destCache=new Map(),cites=null,mapState={mine:true,ai:true,type:'all',focus:0}
- let host=html(doc,'div');host.id='sho-desk';host.style.cssText='position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:2147483600;max-width:98vw;width:max-content'
+ let draft=null,flash=null,focusList=[],zoomBefore=null,lastRight=false,lastSel='',linkCache=new Map(),destCache=new Map(),cites=null,view='',mapState={mine:true,ai:true,type:'all',focus:0}
+ let host=html(doc,'div');host.id='sho-desk';host.style.cssText='position:fixed;bottom:12px;left:0;right:0;margin:0 auto;width:max-content;max-width:98vw;z-index:2147483600'
  doc.body.append(host)
  let root=host.attachShadow({mode:'open'})
  root.append(html(doc,'style',`
- :host{color-scheme:light}*{box-sizing:border-box}section{font:14px/1.45 system-ui;color:#142f37;background:#fcfcf9;border-radius:12px;box-shadow:0 6px 30px #00182040;border:1px solid #b8caca;padding:13px;width:min(700px,95vw);max-height:70vh;overflow:auto;margin:0 auto 7px;user-select:text}
- nav{display:flex;align-items:center;gap:4px;padding:7px;background:#142f37;border-radius:10px;box-shadow:0 3px 18px #0003;flex-wrap:wrap;max-width:96vw;color:white;font:13px system-ui}nav span{padding:0 7px;max-width:245px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- button,input,textarea,select{font:inherit;color:#193940;background:white;border:1px solid #b8caca;border-radius:6px;padding:7px 10px;min-width:0}button{cursor:pointer;font-weight:550}button:hover{background:#d2efe9}nav button{border:0;background:#254650;color:white}nav button:hover,.primary{background:#087367;color:white}.primary:hover{background:#13544e}.danger{color:#ac2929}
- nav button.on{background:#0d7f72}nav input.quick{display:inline-block;width:210px;margin:0 2px;padding:5px 8px;background:#0e2a31;color:white;border:1px solid #3d646d}nav input.quick::placeholder{color:#9bb7bb}
- button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #f0a020;outline-offset:1px}
- h2{margin:0;font-size:19px}h3{margin:12px 0 2px;font-size:15px}p{margin:7px 0;white-space:pre-wrap;overflow-wrap:anywhere}
- .row{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:7px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
- label{display:block;color:#315760;font-size:13px;margin:4px 0}input[type=checkbox]{display:inline;width:auto;margin-left:10px}input,textarea{display:block;width:100%;font-size:14px;margin-top:3px}input[type=color]{height:34px;padding:3px}input[type=range]{padding:0;border:0;accent-color:#087367}textarea{resize:vertical;min-height:74px}pre{font:14px/1.65 system-ui;white-space:pre-wrap;overflow-wrap:anywhere}small{display:block;color:#526b70;margin:4px 0}hr{border:none;border-top:1px solid #dae4e1}
- .sl{display:inline-block;width:128px;margin:2px 6px 2px 0}.sl b{float:right;font-weight:600;color:#193940}.ck{display:inline-flex;align-items:center;gap:5px;margin:4px 10px 4px 0}.ck input{margin:0}
- .syms{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0}.sym{padding:2px 0;width:30px;font-weight:400}
- .preview{min-height:30px;padding:6px 10px;border:1px dashed #9db7b7;border-radius:6px;background:white;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
- .strip{display:flex;gap:4px;align-items:center;flex-wrap:wrap;width:max-content;max-width:96vw;margin:0 auto 6px;padding:5px 8px;background:#fffaf0;border:1px solid #e3c77f;border-radius:10px;box-shadow:0 3px 14px #0002;font:13px system-ui;color:#5a4410}
- .strip b{margin-right:4px}.strip button{padding:3px 9px}.chip{border-radius:999px;background:#fff1c9;border-color:#e3c77f}
- .tog{display:inline-flex;align-items:center;gap:5px;margin:0 8px 0 0}.tog input{margin:0}
- .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:#40606a;margin:6px 0}.sw{display:inline-block;width:20px;height:0;vertical-align:middle;margin-right:5px}
+ :host{--bg:#ffffff;--bg2:#f2f4f4;--fg:#1b2225;--mut:#68757b;--line:#dde3e4;--acc:#0f766e;--accfg:#ffffff;--hi:#e6f4f1;--bad:#b42318;--shadow:0 10px 30px rgba(16,32,36,.16),0 1px 3px rgba(16,32,36,.08);color-scheme:light}
+ @media (prefers-color-scheme:dark){:host{--bg:#1f2427;--bg2:#2a3034;--fg:#e8edef;--mut:#9aa7ad;--line:#394145;--acc:#4dc3b3;--accfg:#0c1f1c;--hi:#203a37;--bad:#ff8a7a;--shadow:0 10px 30px rgba(0,0,0,.5);color-scheme:dark}}
+ *{box-sizing:border-box}
+ section{font:13.5px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:14px 16px;width:min(680px,94vw);max-height:66vh;overflow:auto;margin:0 auto 8px;user-select:text}
+ section.wide{width:min(1180px,96vw);max-height:74vh}
+ nav{display:flex;align-items:center;gap:1px;padding:4px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);flex-wrap:wrap;max-width:96vw;margin:0 auto;font:13px system-ui,-apple-system,"Segoe UI",sans-serif}
+ nav .st{padding:0 10px 0 8px;color:var(--mut);max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+ nav .sep{width:1px;align-self:stretch;margin:5px 4px;background:var(--line)}
+ button{font:inherit;color:inherit;background:transparent;border:1px solid transparent;border-radius:8px;padding:6px 10px;cursor:pointer;line-height:1.2}
+ button:hover{background:var(--bg2)}
+ button.primary{background:var(--acc);color:var(--accfg);font-weight:600}
+ button.primary:hover{filter:brightness(1.07)}
+ button.danger{color:var(--bad)}
+ button.ghost{border-color:var(--line)}
+ button.on{color:var(--acc);font-weight:600}
+ button.mini{padding:1px 6px;font-size:12px;color:var(--mut)}
+ input,textarea,select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;min-width:0}
+ input:focus,textarea:focus,select:focus{outline:2px solid color-mix(in srgb,var(--acc) 45%,transparent);outline-offset:0;border-color:var(--acc)}
+ button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+ nav input.quick{width:230px;margin:0 3px;padding:5px 9px;background:var(--bg2);border-color:transparent}
+ h2{margin:0;font-size:15px;font-weight:650}h3{margin:12px 0 2px;font-size:14px;font-weight:650}p{margin:7px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+ .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0}.row.end{justify-content:flex-end}.grow{flex:1;min-width:220px}
+ .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+ label{display:block;color:var(--mut);font-size:12.5px;margin:4px 0}input,textarea{display:block;width:100%;margin-top:3px}.row input,.row select{width:auto;margin-top:0}.row input.grow{width:auto}
+ input[type=checkbox]{display:inline;width:auto;accent-color:var(--acc)}input[type=range]{padding:0;border:0;accent-color:var(--acc);background:transparent}
+ textarea{resize:vertical;min-height:70px}small{display:block;color:var(--mut);margin:4px 0;font-size:12px}
+ .sl{display:inline-block;width:146px;margin:0 8px 0 0}.sl b{float:right;font-weight:600;color:var(--fg);font-variant-numeric:tabular-nums}.sl input{width:100%;margin-top:2px}
+ .ck{display:inline-flex;align-items:center;gap:6px;margin:4px 12px 4px 0;color:var(--fg)}.ck input{margin:0}
+ .tg{border-color:var(--line);padding:4px 10px}.tg.on{background:var(--hi);border-color:var(--acc);color:var(--acc);font-weight:600}
+ .syms{display:flex;flex-wrap:wrap;gap:2px;margin:6px 0}.sym{padding:2px 0;width:28px}
+ .pop{position:fixed;width:350px;max-width:94vw;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:10px 12px;font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+ .pop textarea{min-height:42px;resize:none;font-size:14px;line-height:1.4}
+ .phead{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}.phead b{font-weight:650}.mut{color:var(--mut);font-size:12px}
+ .strip{display:flex;gap:3px;align-items:center;flex-wrap:wrap;width:max-content;max-width:96vw;margin:0 auto 6px;padding:4px 6px 4px 12px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);font:13px system-ui,-apple-system,"Segoe UI",sans-serif}
+ .strip b{font-weight:600;color:var(--mut);margin-right:4px}.chip{border:1px solid var(--line);border-radius:999px;padding:2px 9px;font-variant-numeric:tabular-nums}
+ .tog{display:inline-flex;align-items:center;gap:5px;margin:0 8px 0 0;color:var(--fg)}.tog input{margin:0}
+ .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--mut);margin:6px 0}.sw{display:inline-block;width:20px;height:0;vertical-align:middle;margin-right:5px}
  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;vertical-align:baseline}
+ .board{position:relative;margin-top:6px;--lanes:22px}
+ .ref{display:grid;grid-template-columns:minmax(170px,27%) var(--lanes) 34px 1fr;align-items:start;padding:2px 0;border-radius:6px}
+ .ref:hover{background:var(--bg2)}
+ .no{padding:1px 8px 1px 0;text-align:right;color:var(--mut);font-variant-numeric:tabular-nums;border:0;border-radius:4px}
+ .bd{padding:1px 6px 3px 2px;line-height:1.45}
+ .cite{color:var(--fg);text-decoration:none;cursor:pointer}.cite:hover .ti,.cite:hover .jo{text-decoration:underline;text-underline-offset:2px}
+ .ti{font-weight:600}.jo{font-style:italic}.vol{font-weight:600}
+ .meta{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--mut)}.meta .tag{border:1px solid var(--line);border-radius:999px;padding:0 7px}
+ .ov{position:absolute;inset:0;pointer-events:none;color:var(--fg)}
+ .ln{position:absolute;pointer-events:auto;cursor:pointer;opacity:.85}.ln:hover{opacity:1}
+ .memo{position:absolute;pointer-events:auto;text-align:right;font-size:13px;line-height:1.35;padding:0 10px 0 4px;white-space:pre-wrap;overflow-wrap:anywhere;outline:none;border-radius:4px;cursor:text}
+ .memo:hover,.memo:focus{background:var(--bg2)}
+ .memo:empty::before{content:'Add a note';color:var(--mut)}
  `))
  function add(parent,tag,text,cls){let e=html(doc,tag,text,cls);parent.append(e);return e}
- let pane=add(root,'section'),stripEl=add(root,'div','','strip'),bar=add(root,'nav');pane.hidden=true;stripEl.hidden=true
+ let pane=add(root,'section'),pop=add(root,'div','','pop'),stripEl=add(root,'div','','strip'),bar=add(root,'nav')
+ pane.hidden=true;pop.hidden=true;stripEl.hidden=true
  function btn(parent,label,fn,cls){
   let e=add(parent,'button',label,cls);e.addEventListener('click',ev=>{ev.stopPropagation();Promise.resolve().then(fn).catch(report)});return e
  }
- let status=add(bar,'span','Finding references…')
+ let status=add(bar,'span','Finding references…','st')
  function msg(t){status.textContent=t;status.title=t}
  function field(where,label,value='',type='text',ph=''){
   let wrap=add(where,'label',label),e=add(wrap,type==='area'?'textarea':'input')
@@ -501,10 +650,17 @@ async function openSHO(reader){
   let show=()=>{out.textContent=String(+(+e.value).toFixed(2))+unit};e.addEventListener('input',show);show();return e
  }
  function check(where,label,on){let wrap=add(where,'label','','ck'),e=add(wrap,'input');e.type='checkbox';e.checked=!!on;wrap.append(doc.createTextNode(label));return e}
- function hide(){pane.hidden=true;pane.replaceChildren();if(draft){draft=null;redraw()}}
- function screen(title,keep=false){
-  armed=null;if(!keep&&draft){draft=null;redraw()}
-  pane.replaceChildren();pane.hidden=false;pane.scrollTop=0
+ function toggle(where,label,on,title){
+  let b=add(where,'button',label,'tg'+(on?' on':''));b.checked=!!on;b.setAttribute('aria-pressed',String(!!on));if(title)b.title=title
+  b.addEventListener('click',e=>{e.stopPropagation();b.checked=!b.checked;b.classList.toggle('on',b.checked);b.setAttribute('aria-pressed',String(b.checked));b.dispatchEvent(new doc.defaultView.Event('change'))})
+  return b
+ }
+ function hidePane(){pane.hidden=true;pane.replaceChildren();view=''}
+ function hidePop(){pop.hidden=true;pop.replaceChildren()}
+ function hide(){hidePane();hidePop();if(draft){draft=null;redraw()}}
+ function screen(title,keep=false,wide=false){
+  armed=null;hidePop();if(!keep&&draft){draft=null;redraw()}
+  pane.replaceChildren();pane.hidden=false;pane.scrollTop=0;pane.className=wide?'wide':'';view=title
   let row=add(pane,'div','','row');add(row,'h2',title).style.flex='1'
   btn(row,'Close',hide);return pane
  }
@@ -573,16 +729,9 @@ async function openSHO(reader){
   if(draft){let i=draft._i;if(i!=null&&i>=0&&list[i])list[i]=[draft,i];else list.push([draft,-1])}
   return list
  }
- function tagOf(a,index){
-  if(a.tag)return a.tag
-  let k=0,end=index<0?p.marks.length:index
-  for(let i=0;i<end;i++)if(kindOf(p.marks[i])==='link')k++
-  return letters(k)
- }
- function nextColor(){return PALETTE[p.marks.filter(a=>kindOf(a)==='link').length%PALETTE.length]}
- function refText(n){let r=p.refs[n]||{};return r.title||cleanRaw(r.raw||p.anchors[n]?.raw||'')}
+ function refText(n){return refLine(p,n)}
 
- // ----- drawing on the PDF pages -----
+ // ----- drawing on the PDF pages: plain ink, black on paper, white in dark mode -----
  function box(layer,g,css){
   let e=html(layer.ownerDocument,'div')
   e.style.cssText='position:absolute;'+['left','top','width','height'].filter(k=>g[k]!=null).map(k=>k+':'+(g[k]*100).toFixed(3)+'%;').join('')+css
@@ -591,92 +740,97 @@ async function openSHO(reader){
  function draw(page,right){
   let num=+page.dataset.pageNumber,d=page.ownerDocument
   if(page.querySelector('.sho-ink'))return
-  let layer=html(d,'div');layer.className='sho-ink'
-  layer.style.cssText='position:absolute;inset:0;z-index:40;pointer-events:none;overflow:visible;container-type:size'
-  page.append(layer)
-  let w100=(page.clientWidth||816)/(app(right?r._secondaryView:r._primaryView)?.pdfViewer?.currentScale||1)
-  let u=px=>'calc('+(px*100/w100).toFixed(4)+'cqw)'
+  let layer=blend=>{let e=html(d,'div');e.className='sho-ink';e.style.cssText='position:absolute;inset:0;z-index:40;pointer-events:none;overflow:visible;container-type:size;'+(blend?'mix-blend-mode:difference;color:#fff;':'');page.append(e);return e}
+  let ink=layer(true),ui=layer(false)
+  let w100=(page.clientWidth||816)/(app(right?r._secondaryView:r._primaryView)?.pdfViewer?.currentScale||1),aspect=page.clientHeight&&page.clientWidth?page.clientHeight/page.clientWidth:1.294
+  let u=px=>'calc('+(px*100/w100).toFixed(4)+'cqw)',TH='max(1px,'+u(.85)+')'
   let marks=allMarks()
-  // reference brackets, in lanes left of the numbers
-  let lanes={}
+  // reference links: thin brackets left of the numbers, memo written in the margin
+  let lanes={},memoEnd={}
   for(let [a,index] of marks){
    if(kindOf(a)!=='link')continue
    let pts=markPoints(a).filter(t=>!!t.right===right&&t.page===num);if(!pts.length)continue
-   let cols=colsOf(num),by=new Map(),c=hex(a.color,'#d24b32'),ghost=a===draft?'opacity:.6;':'opacity:.92;'
+   let cols=colsOf(num),by=new Map(),ghost=a===draft?'opacity:.5;':''
+   let edit=e=>{e.stopPropagation();e.preventDefault();if(a!==draft)linkEditor(index)}
    for(let t of pts){let k=cols.length?colIndex(cols,t.x):Math.round(t.x*4);by.has(k)?by.get(k).push(t):by.set(k,[t])}
    for(let [k,list] of by){
     list.sort((s,t)=>s.y-t.y)
     let lane=lanes[k]=(lanes[k]??-1)+1
     let edge=cols[k]?.min??Math.min(...list.map(t=>t.x))
-    let x=Math.max(.004,edge-.009-lane*.0085),cy=t=>t.n!=null&&!t.click?t.y-.0045:t.y
+    let x=Math.max(.003,edge-.008-lane*.007),cy=t=>t.n!=null&&!t.click?t.y-.0042:t.y
     let low=cy(list[0]),high=cy(list.at(-1)),first=a.nums[0],last=a.nums.at(-1)
-    box(layer,{left:x,top:low,height:Math.max(0,high-low)},'min-height:2px;border-left:'+u(2.2)+' solid '+c+';'+ghost)
+    let tip=(a.label||fmtNums(a.nums,a.range))+(a.text?'  '+plainMath(a.text,a.math!==false):'')
+    box(ink,{left:x,top:low,height:Math.max(0,high-low)},'min-height:1px;width:'+u(4)+';border-left:'+TH+' solid currentColor;pointer-events:auto;cursor:pointer;'+ghost).addEventListener('pointerdown',edit)
     for(let t of list){
      if(a.range&&a.auto&&t.n!==first&&t.n!==last)continue
-     box(layer,{left:x,top:cy(t),width:Math.max(.006,t.x-x-.003)},'border-top:'+u(2.2)+' solid '+c+';'+ghost)
+     let arm=box(ink,{left:x,top:cy(t),width:Math.max(.004,t.x-x-.003)},'height:'+u(3)+';border-top:'+TH+' solid currentColor;pointer-events:auto;cursor:pointer;'+ghost)
+     arm.title=tip;arm.addEventListener('pointerdown',edit)
     }
     if(a.range&&a.auto){
-     if(!list.some(t=>t.n===first))box(layer,{left:x,top:Math.max(0,low-.014),height:.014},'border-left:'+u(2.2)+' dashed '+c+';'+ghost)
-     if(!list.some(t=>t.n===last))box(layer,{left:x,top:high,height:.014},'border-left:'+u(2.2)+' dashed '+c+';'+ghost)
+     if(!list.some(t=>t.n===first))box(ink,{left:x,top:Math.max(0,low-.014),height:.014},'border-left:'+TH+' dashed currentColor;'+ghost)
+     if(!list.some(t=>t.n===last))box(ink,{left:x,top:high,height:.014},'border-left:'+TH+' dashed currentColor;'+ghost)
     }
-    let tip=(a.label||fmtNums(a.nums,a.range))+(a.text?'  '+plainMath(a.text,a.math!==false):'')
-    let badge=box(layer,{left:x,top:low},'transform:translate(-50%,-118%);font:700 '+u(8)+'/1.15 system-ui,sans-serif;color:white;background:'+c+';padding:'+u(1.2)+' '+u(4)+';border-radius:'+u(8)+';white-space:nowrap;pointer-events:auto;cursor:pointer;'+ghost)
-    badge.textContent=tagOf(a,index);badge.title=tip
-    if(a.text&&high-low>.03){
-     let memo=box(layer,{left:x,top:low+.012},'max-height:'+((high-low-.012)*100).toFixed(3)+'%;transform:translateX(calc(-100% - '+u(2)+'));writing-mode:vertical-rl;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:500 '+u(7.5)+'/1.1 system-ui,sans-serif;color:'+c+';background:#ffffffcc;border-radius:'+u(2)+';pointer-events:auto;cursor:pointer;'+ghost)
-     memo.textContent=plainMath(a.text,a.math!==false);memo.title=tip
-     memo.addEventListener('pointerdown',e=>{e.stopPropagation();e.preventDefault();if(a!==draft)linkEditor(index)})
+    if(!a.text)continue
+    let avail=k===0?x-.012:x-(edge-.03)
+    if(avail>=.04){
+     let fpx=8.5,cpl=Math.max(4,Math.floor(avail*w100/(fpx*.55))),lines=Math.ceil(plainMath(a.text).length/cpl)
+     let top=Math.max(low-.0065,(memoEnd[k]??-1)+.004),h=lines*fpx*1.25/(w100*aspect)
+     memoEnd[k]=top+h
+     let m=box(ink,{top},'right:'+((1-x+.005)*100).toFixed(3)+'%;max-width:'+(avail*100).toFixed(3)+'%;text-align:right;font:400 '+u(fpx)+'/1.25 '+FONTS.sans+';white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:auto;cursor:pointer;'+ghost)
+     m.append(fmtMath(d,a.text,a.math!==false));m.title=tip;m.addEventListener('pointerdown',edit)
+    }else if(high-low>.02){
+     let m=box(ink,{left:x,top:low},'max-height:'+((high-low)*100).toFixed(3)+'%;transform:translateX(calc(-100% - '+u(1.5)+'));writing-mode:vertical-rl;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 '+u(7.5)+'/1.1 '+FONTS.sans+';pointer-events:auto;cursor:pointer;'+ghost)
+     m.textContent=plainMath(a.text,a.math!==false);m.title=tip;m.addEventListener('pointerdown',edit)
     }
-    badge.addEventListener('pointerdown',e=>{e.stopPropagation();e.preventDefault();if(a!==draft)linkEditor(index)})
    }
   }
-  // text notes
+  // text notes: just the words, as if written on the page
   for(let [a,index] of marks){
    if(kindOf(a)!=='text')continue
    let pt=a.points?.[0];if(!pt||!!pt.right!==right||pt.page!==num)continue
-   let n=html(d,'div'),bg=a.bg!==false
-   n.append(fmtMath(d,a.text||(a===draft?'Type your note…':''),a.math!==false))
-   n.style.cssText='position:absolute;left:'+pt.x*100+'%;top:'+pt.y*100+'%;max-width:'+(a.width||30)+'%;font:'+(a.bold?650:400)+' '+u(a.size||15)+'/'+(a.lh||1.25)+' '+(a.font==='serif'?'Georgia,"Times New Roman",serif':'system-ui,sans-serif')+';letter-spacing:'+(+a.spacing||0)+'em;color:'+hex(a.ink,'#154f61')+';white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:auto;cursor:'+(a===draft?'move':'pointer')+';'+
-    (bg?'background:#fffef3ec;border-left:'+u(3)+' solid '+hex(a.color,'#d24b32')+';padding:.25em .45em;border-radius:'+u(3)+';box-shadow:0 2px 7px #0002;':'text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff;')+
-    (a===draft?'outline:1.5px dashed #087367;outline-offset:2px;':'')
+   let n=html(d,'div')
+   n.append(fmtMath(d,a.text||(a===draft?'Type…':''),a.math!==false))
+   n.style.cssText='position:absolute;left:'+pt.x*100+'%;top:'+pt.y*100+'%;max-width:'+(a.width||32)+'%;font:'+(a.bold?650:400)+' '+u(a.size||15)+'/'+(a.lh||1.3)+' '+(FONTS[a.font]||FONTS.sans)+';letter-spacing:'+(+a.spacing||0)+'em;white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:auto;cursor:'+(a===draft?'move':'pointer')+';'+(a===draft?'outline:1px dashed currentColor;outline-offset:4px;'+(a.text?'':'opacity:.55;'):'')
    n.title=a===draft?'Drag to move':'Click to edit · drag to move'
-   n.addEventListener('pointerdown',e=>grab(e,n,a,index,page))
-   layer.append(n)
+   n.addEventListener('pointerdown',e=>grab(e,n,a,index,page,right))
+   ink.append(n)
   }
   // arrows
   let arrows=marks.filter(([a])=>kindOf(a)==='arrow'&&a.page===num&&!!a.right===right&&a.x2!=null)
   if(arrows.length){
-   let H=1000*(page.clientHeight&&page.clientWidth?page.clientHeight/page.clientWidth:1.294)
+   let H=1000*aspect
    let svg=d.createElementNS(SVGNS,'svg');svg.setAttribute('viewBox','0 0 1000 '+H.toFixed(1));svg.setAttribute('preserveAspectRatio','none')
-   svg.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none';layer.append(svg)
+   svg.style.cssText='position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none';ink.append(svg)
    let sv=(tag,parent,att)=>{let e=d.createElementNS(SVGNS,tag);for(let k in att)e.setAttribute(k,att[k]);parent.append(e);return e},defs=sv('defs',svg,{})
    for(let [a,index] of arrows){
-    let c=hex(a.color,'#e0452b'),sw=(+a.width||2.5)*1000/w100,id='sho-ah-'+num+'-'+(index<0?'d':index)
-    let mk=sv('marker',defs,{id,viewBox:'0 0 10 10',refX:'8.5',refY:'5',markerWidth:'4.2',markerHeight:'4.2',orient:'auto-start-reverse',markerUnits:'strokeWidth'})
-    sv('path',mk,{d:'M0,0 L10,5 L0,10 z',fill:c})
+    let sw=Math.max(1,(+a.width||1.6)*1000/w100),id='sho-ah-'+num+'-'+(index<0?'d':index)
+    let mk=sv('marker',defs,{id,viewBox:'0 0 10 10',refX:'8.5',refY:'5',markerWidth:'5',markerHeight:'5',orient:'auto-start-reverse',markerUnits:'strokeWidth'})
+    sv('path',mk,{d:'M0,0 L10,5 L0,10 z',fill:'#fff'})
     let x1=a.x1*1000,y1=a.y1*H,x2=a.x2*1000,y2=a.y2*H,b=+a.bend||0,cx=(x1+x2)/2-(y2-y1)*b,cy=(y1+y2)/2+(x2-x1)*b
     let dd=b?'M'+x1+','+y1+' Q'+cx+','+cy+' '+x2+','+y2:'M'+x1+','+y1+' L'+x2+','+y2
-    let line=sv('path',svg,{d:dd,fill:'none',stroke:c,'stroke-width':sw.toFixed(2),'stroke-linecap':'round'})
+    let line=sv('path',svg,{d:dd,fill:'none',stroke:'#fff','stroke-width':sw.toFixed(2),'stroke-linecap':'round'})
     if(a.dash)line.setAttribute('stroke-dasharray',(sw*3).toFixed(1)+' '+(sw*2.2).toFixed(1))
-    if(a===draft)line.setAttribute('stroke-opacity','.7')
+    if(a===draft)line.setAttribute('stroke-opacity','.6')
     if(a.head==='end'||a.head==='both')line.setAttribute('marker-end','url(#'+id+')')
     if(a.head==='start'||a.head==='both')line.setAttribute('marker-start','url(#'+id+')')
     let edit=e=>{if(e.button)return;e.stopPropagation();e.preventDefault();if(a!==draft&&index>=0)editArrow(index)}
-    let hit=sv('path',svg,{d:dd,fill:'none',stroke:'transparent','stroke-width':Math.max(sw*4,14).toFixed(1)});hit.style.cssText='pointer-events:stroke;cursor:pointer'
+    let hit=sv('path',svg,{d:dd,fill:'none',stroke:'transparent','stroke-width':Math.max(sw*5,14).toFixed(1)});hit.style.cssText='pointer-events:stroke;cursor:pointer'
     hit.addEventListener('pointerdown',edit)
     if(a.text){
-     let lx=b?(.25*x1+.5*cx+.25*x2):(x1+x2)/2,ly=b?(.25*y1+.5*cy+.25*y2):(y1+y2)/2
-     let t=box(layer,{left:lx/1000,top:ly/H},'transform:translate(-50%,-50%);font:600 '+u(a.size||12)+'/1.2 system-ui,sans-serif;color:'+c+';background:#ffffffe8;padding:.1em .4em;border:'+u(1)+' solid '+c+';border-radius:'+u(4)+';white-space:pre;pointer-events:auto;cursor:pointer')
+     let mx=b?(.25*x1+.5*cx+.25*x2):(x1+x2)/2,my=b?(.25*y1+.5*cy+.25*y2):(y1+y2)/2,dx=x2-x1,dy=y2-y1,len=Math.hypot(dx,dy)||1
+     let nx=-dy/len,ny=dx/len;if(ny>0||ny===0&&nx>0){nx=-nx;ny=-ny}
+     let off=(a.size||12)*.9*1000/w100+sw
+     let t=box(ink,{left:(mx+nx*off)/1000,top:(my+ny*off)/H},'transform:translate(-50%,-50%);font:500 '+u(a.size||12)+'/1.2 '+FONTS.sans+';white-space:pre;pointer-events:auto;cursor:pointer')
      t.append(fmtMath(d,a.text,a.math!==false));t.addEventListener('pointerdown',edit)
     }
    }
   }
   // selection focus highlight
   if(right&&flash&&Date.now()<flash.until)for(let t of flash.list)if(t.page===num&&t.y!=null){
-   box(layer,extent(t),'background:#ffd75a3a;outline:'+u(2)+' solid #f0a020;border-radius:'+u(3)+';animation:shoPulse 1.1s ease-out 2').className='sho-pulse'
+   box(ui,extent(t),'background:#f6c34526;outline:'+u(1.6)+' solid #e8a317;border-radius:'+u(3)+';animation:shoPulse 1.1s ease-out 2').className='sho-pulse'
   }
  }
- function grab(e,el,a,index,page){
+ function grab(e,el,a,index,page,right){
   if(e.button!==0)return
   e.stopPropagation();e.preventDefault()
   let d=page.ownerDocument,rect=page.getBoundingClientRect(),sx=e.clientX,sy=e.clientY,pt=a.points[0],moved=false
@@ -690,7 +844,7 @@ async function openSHO(reader){
    d.removeEventListener('pointermove',move,true);d.removeEventListener('pointerup',up,true)
    if(!moved){if(a!==draft&&index>=0)editText(index);return}
    let np={...pt,x:clamp01(pt.x+(ev.clientX-sx)/rect.width),y:clamp01(pt.y+(ev.clientY-sy)/rect.height)}
-   if(a===draft){draft.points=[np];redraw();return}
+   if(a===draft){draft.points=[np];redraw();placePop(right,np.page,np.x,np.y);return}
    p.marks[index].points=[np];save(true);redraw();msg('Note moved')
   }
   d.addEventListener('pointermove',move,true);d.addEventListener('pointerup',up,true)
@@ -711,11 +865,11 @@ async function openSHO(reader){
      let rect=page.getBoundingClientRect(),f=armed
      try{f({page:+page.dataset.pageNumber,right,x:clamp01((e.clientX-rect.left)/rect.width),y:clamp01((e.clientY-rect.top)/rect.height)},{page,doc:d,e})}catch(err){report(err)}
     }
-    let key=e=>{if(e.key==='Escape'&&armed){armed=null;if(draft&&pane.hidden){draft=null;redraw()}msg('Cancelled')}}
+    let key=e=>{if(e.key==='Escape'&&armed){armed=null;if(draft&&pane.hidden&&pop.hidden){draft=null;redraw()}msg('Cancelled')}}
     bound.set(d,{down,key});d.addEventListener('pointerdown',down,true);d.addEventListener('keydown',key,true)
     if(!d.getElementById('sho-style')){
      let s=d.createElementNS(XHTML,'style');s.id='sho-style'
-     s.textContent='@keyframes shoPulse{0%{box-shadow:0 0 0 0 #f0a020b0}100%{box-shadow:0 0 0 1.1em #f0a02000}}@media (prefers-reduced-motion:reduce){.sho-pulse{animation:none!important}}'
+     s.textContent='@keyframes shoPulse{0%{box-shadow:0 0 0 0 #e8a317a0}100%{box-shadow:0 0 0 1.1em #e8a31700}}@media (prefers-reduced-motion:reduce){.sho-pulse{animation:none!important}}'
      ;(d.head||d.documentElement).append(s)
     }
    }
@@ -727,7 +881,24 @@ async function openSHO(reader){
   delete a._i
   if(kindOf(a)==='link'){for(let n of a.nums)p.refs[n]??={};delete p.map}
   if(index==null||index<0)p.marks.push(a);else p.marks[index]=a
+  let back=view==='References'
   draft=null;armed=null;save(true);hide();redraw();msg('Saved · p. '+a.page)
+  if(back)board()
+ }
+ // screen position of a point on a page, for the floating editor
+ function screenOf(right,num,x,y){
+  try{
+   let win=(right?r._secondaryView:r._primaryView)?._iframeWindow,page=win?.document.querySelector('.page[data-page-number="'+num+'"]');if(!page)return null
+   let pr=page.getBoundingClientRect(),sx=pr.left+x*pr.width,sy=pr.top+y*pr.height,cw=win
+   for(let i=0;i<6&&cw&&cw!==doc.defaultView;i++){let fe=cw.frameElement;if(!fe)return null;let fr=fe.getBoundingClientRect();sx+=fr.left;sy+=fr.top;cw=cw.parent}
+   return [sx,sy]
+  }catch{return null}
+ }
+ function placePop(right,num,x,y){
+  pop.hidden=false
+  let W=doc.defaultView.innerWidth||1200,H=doc.defaultView.innerHeight||800,h=pop.offsetHeight||240,pw=pop.offsetWidth||350,pt=screenOf(right,num,x,y)
+  let left=pt?Math.min(W-pw-8,Math.max(8,pt[0]-18)):(W-pw)/2,top=pt?(pt[1]+44+h<H-70?pt[1]+44:Math.max(8,pt[1]-h-14)):Math.max(8,H-h-90)
+  pop.style.left=left+'px';pop.style.top=top+'px'
  }
 
  // ----- selection on the left: show the cited entries on the right -----
@@ -771,7 +942,7 @@ async function openSHO(reader){
   }
   return best
  }
- function bibPage(n){return Object.values(p.anchors).some(a=>a.page===n)||p.refPage&&n>=p.refPage}
+ function bibPage(n){return Object.values(p.anchors).some(a=>a.page===n)}
  function rectsOf(list){return Array.from(list||[],rc=>Array.from(rc,Number))}
  async function locate(sel){
   let pos=sel.position,sets=[[pos.pageIndex+1,rectsOf(pos.rects)]],out=[],seen=new Set()
@@ -840,39 +1011,45 @@ async function openSHO(reader){
  }
 
  // ----- link groups: "[1]-[5] memo" -----
+ function quickLink(text){
+  let g=parseGroup(text),targets=g.range?[g.nums[0],g.nums.at(-1)]:g.nums
+  if(targets.some(n=>!p.anchors[n])){linkEditor(undefined,text);return false}
+  storeMark({kind:'link',nums:g.nums,range:g.range,label:fmtNums(g.nums,g.range),text:g.memo,page:app(r._primaryView).page,auto:true,points:[]})
+  try{jump(p.anchors[g.nums[0]].page)}catch{}
+  return true
+ }
  function linkEditor(index,preset){
   let orig=index!=null&&index>=0?p.marks[index]:null
   screen(orig?'Edit link':'Link references')
-  let line=field(pane,'References, then your memo',orig?((orig.label||fmtNums(orig.nums,orig.range))+' '+(orig.text||'')).trim():preset||'','text','[1]-[5] same growth method    or    [1], [4], [8] compare T_c')
+  let line=field(pane,'References, then your note',orig?((orig.label||fmtNums(orig.nums,orig.range))+' '+(orig.text||'')).trim():preset||'','text','[1]-[5] same growth method    or    [1], [4], [8] compare T_c')
   let info=add(pane,'small','')
-  let row1=add(pane,'div','','row'),color=field(row1,'Color',orig?.color||nextColor(),'color'),tag=field(row1,'Tag',orig?.tag||'','text',tagOf(orig||{},orig?index:-1))
-  color.style.width='70px';tag.style.width='90px';tag.maxLength=8
   function build(){
    let g=parseGroup(line.value)
-   return {...(orig||{}),kind:'link',nums:g.nums,range:g.range,label:fmtNums(g.nums,g.range),text:g.memo,color:hex(color.value,'#d24b32'),tag:tag.value.trim(),page:orig?.page||app(r._primaryView).page,auto:true,points:[]}
+   return {...(orig||{}),kind:'link',nums:g.nums,range:g.range,label:fmtNums(g.nums,g.range),text:g.memo,page:orig?.page||app(r._primaryView).page,auto:true,points:[]}
   }
   let need=a=>(a.range?[a.nums[0],a.nums.at(-1)]:a.nums).filter(n=>!p.anchors[n])
   function live(){
    try{
     let a=build(),miss=need(a)
-    info.textContent=a.nums.length+' reference'+(a.nums.length>1?'s':'')+(a.range?', one bracket over the range':', an arm to each entry')+(miss.length?'. Not found on the PDF: '+miss.join(', ')+'. Use Place manually.':'.')
+    info.textContent=a.nums.length+' reference'+(a.nums.length>1?'s':'')+(a.range?', one bracket over the range':', a line to each entry')+(miss.length?'. Not found in the reference list: '+miss.join(', ')+'. Use Place manually.':'.')
     draft={...a,_i:orig?index:-1}
-   }catch(e){info.textContent=line.value.trim()?e.message:'Type the numbers first, then the memo.';draft=null}
+   }catch(e){info.textContent=line.value.trim()?e.message:'Type the numbers first, then the note.';draft=null}
    redraw()
   }
   function commit(){
    let a=build()
    if(orig&&!orig.auto&&orig.nums.join()===a.nums.join()){a.auto=false;a.points=orig.points}
-   else{let miss=need(a);if(miss.length)throw Error('Not found on the PDF: '+miss.join(', ')+'. Use Place manually.')}
+   else{let miss=need(a);if(miss.length)throw Error('Not found in the reference list: '+miss.join(', ')+'. Use Place manually.')}
    draft=null;storeMark(a,index);let t=p.anchors[a.nums[0]];if(t&&a.auto)try{jump(t.page)}catch{}
   }
-  for(let e of [line,color,tag])e.addEventListener('input',live)
+  line.addEventListener('input',live)
   line.addEventListener('keydown',e=>{
    if(e.key==='Enter'){e.preventDefault();try{commit()}catch(err){info.textContent=err.message}}
    else if(e.key==='Escape'){e.preventDefault();hide()}
   })
-  let row=add(pane,'div','','row')
-  btn(row,'Save link',commit,'primary')
+  let row=add(pane,'div','','row end')
+  btn(row,'Cancel',hide)
+  if(orig)btn(row,'Delete',()=>{if(w.confirm('Delete this link?')){draft=null;p.marks.splice(index,1);delete p.map;save(true);hide();redraw()}},'danger')
   btn(row,'Place manually',()=>{
    let a=build();a.auto=false;a.points=[]
    let targets=a.range?[a.nums[0],a.nums.at(-1)]:a.nums
@@ -884,41 +1061,38 @@ async function openSHO(reader){
     a.points.push(q)
     if(a.points.length>=targets.length)storeMark(a,index);else hint()
    }
-  })
-  if(orig)btn(row,'Delete',()=>{if(w.confirm('Delete this link?')){draft=null;p.marks.splice(index,1);delete p.map;save(true);hide();redraw()}},'danger')
-  btn(row,'Cancel',hide)
-  add(pane,'small','A dash ([1]-[5]) draws one bracket over the range. Commas ([1], [4], [8]) draw an arm to each entry. Brackets sit in the margin left of the reference numbers; each group gets its own lane and color. Enter saves.')
+  },'ghost')
+  btn(row,'Save link',commit,'primary')
+  add(pane,'small','A dash draws one bracket over the range; commas draw a line to each entry. The bracket and your note appear beside the reference list on the right page and in References.')
   live();line.focus()
  }
 
- // ----- text notes with live preview -----
+ // ----- text notes: a small editor next to the spot, the words appear on the page -----
  function textTool(){
-  hide();msg('Click where the note goes · Esc cancels')
+  hide();msg('Click where you want to write · Esc cancels')
   armed=pt=>{armed=null;draft={kind:'text',text:'',...stored('textStyle',TEXT_STYLE),nums:[],page:pt.page,points:[pt],_i:-1};textEditor(null)}
  }
  function editText(index){let a=p.marks[index];draft={...TEXT_STYLE,...a,kind:'text',points:[...a.points],_i:index};textEditor(index)}
  function textEditor(index){
-  let a=draft;screen(index!=null?'Edit note':'New note',true)
-  let input=field(pane,'Note',a.text||'','area','B_1g, T_c, Delta_0, k^2, cm^-1, alpha, hbar, ->, <=');input.style.minHeight='56px'
-  let pre=add(pane,'div','','preview')
-  let syms=add(pane,'div','','syms')
+  hidePane();pop.replaceChildren()
+  let a=draft,head=add(pop,'div','','phead');add(head,'b',index!=null?'Edit note':'Write a note');add(head,'span','Ctrl+Enter saves','mut')
+  let input=add(pop,'textarea');input.rows=2;input.value=a.text||'';input.placeholder='B_1g, k_F, cm^-1, alpha, Delta_0, ->'
+  let grow=()=>{input.style.height='auto';input.style.height=Math.min(170,(input.scrollHeight||40)+2)+'px'}
+  let r1=add(pop,'div','','row'),size=slider(r1,'Size ',a.size,8,52,1,''),sp=slider(r1,'Spacing ',a.spacing,-.05,.4,.01,'')
+  let r2=add(pop,'div','','row'),lh=slider(r2,'Line ',a.lh,1,2,.05,''),wd=slider(r2,'Width ',a.width,10,80,1,'%')
+  let r3=add(pop,'div','','row'),bold=toggle(r3,'Bold',a.bold),serif=toggle(r3,'Serif',a.font==='serif'),math=toggle(r3,'Math',a.math!==false,'Format B_1g, alpha and -> as you type'),symB=add(r3,'button','αβ ∂','tg')
+  let syms=add(pop,'div','','syms');syms.hidden=true
+  symB.title='Symbols';symB.addEventListener('click',e=>{e.stopPropagation();syms.hidden=!syms.hidden;symB.classList.toggle('on',!syms.hidden)})
   for(let s of 'α β γ δ Δ ε θ λ μ ν π ρ σ τ φ χ ψ ω Γ Λ Σ Ω ℏ ∇ ∂ ∞ ± × · ≈ ∝ ≤ ≥ ≠ → ↔ ⇒ ↑ ↓ ° Å ⊥ ∥ ⟨ ⟩'.split(' '))btn(syms,s,()=>insert(s),'sym').title='Insert '+s
-  let row=add(pane,'div','','row')
-  let size=slider(row,'Size ',a.size,8,52,1,' px'),sp=slider(row,'Spacing ',a.spacing,-.05,.4,.01,' em'),lh=slider(row,'Line ',a.lh,1,2,.05,''),wd=slider(row,'Width ',a.width,10,80,1,' %')
-  let row2=add(pane,'div','','row')
-  let ink=field(row2,'Text',a.ink,'color'),acc=field(row2,'Accent',a.color,'color');ink.style.width=acc.style.width='64px'
-  let bold=check(row2,'Bold',a.bold),serif=check(row2,'Serif',a.font==='serif'),bg=check(row2,'Box',a.bg!==false),math=check(row2,'Auto math',a.math!==false)
   function sync(){
-   Object.assign(draft,{text:input.value,size:+size.value,spacing:+sp.value,lh:+lh.value,width:+wd.value,ink:ink.value,color:acc.value,bold:bold.checked,font:serif.checked?'serif':'sans',bg:bg.checked,math:math.checked})
-   pre.replaceChildren(fmtMath(doc,input.value||'Preview',math.checked))
-   pre.style.cssText='font-weight:'+(bold.checked?650:400)+';letter-spacing:'+sp.value+'em;line-height:'+lh.value+';color:'+ink.value+';font-family:'+(serif.checked?'Georgia,serif':'system-ui,sans-serif')+';font-size:'+Math.min(28,+size.value)+'px'
-   redraw()
+   Object.assign(draft,{text:input.value,size:+size.value,spacing:+sp.value,lh:+lh.value,width:+wd.value,bold:bold.checked,font:serif.checked?'serif':'sans',math:math.checked})
+   grow();redraw()
   }
   function insert(s){
    let i=input.selectionStart??input.value.length,j=input.selectionEnd??i
    input.value=input.value.slice(0,i)+s+input.value.slice(j);input.focus();input.selectionStart=input.selectionEnd=i+s.length;sync()
   }
-  for(let e of [input,size,sp,lh,wd,ink,acc,bold,serif,bg,math]){e.addEventListener('input',sync);e.addEventListener('change',sync)}
+  for(let e of [input,size,sp,lh,wd,bold,serif,math]){e.addEventListener('input',sync);e.addEventListener('change',sync)}
   function commit(){
    if(!draft?.text.trim())throw Error('Type a note first.')
    let m={...draft,text:draft.text.trim()};delete m._i;m.page=m.points[0].page
@@ -929,13 +1103,12 @@ async function openSHO(reader){
    if(e.key==='Escape'){e.preventDefault();hide()}
    else if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();try{commit()}catch(err){msg(err.message)}}
   })
-  let act=add(pane,'div','','row')
-  btn(act,'Save note',commit,'primary')
-  btn(act,'Move',()=>{pane.hidden=true;msg('Click the new position');armed=pt=>{armed=null;draft.points=[pt];pane.hidden=false;redraw();input.focus()}})
+  let act=add(pop,'div','','row end')
+  btn(act,'Move',()=>{pop.hidden=true;msg('Click the new spot');armed=pt=>{armed=null;draft.points=[pt];redraw();placePop(pt.right,pt.page,pt.x,pt.y);input.focus()}},'ghost')
   if(index!=null)btn(act,'Delete',()=>{if(w.confirm('Delete this note?')){draft=null;p.marks.splice(index,1);save(true);hide();redraw()}},'danger')
   btn(act,'Cancel',hide)
-  add(pane,'small','Underscore and caret make subscripts and superscripts: B_1g, k_F, cm^-1, e^(iωt). Greek names and arrows convert as you type. Ctrl+Enter saves. Drag the note on the page to move it.')
-  sync();input.focus()
+  btn(act,'Save',commit,'primary')
+  sync();let pt=a.points[0];placePop(!!pt.right,pt.page,pt.x,pt.y);input.focus()
  }
 
  // ----- arrows -----
@@ -966,30 +1139,29 @@ async function openSHO(reader){
  }
  function editArrow(index){draft={...ARROW_STYLE,...p.marks[index],_i:index};arrowEditor(index)}
  function arrowEditor(index){
-  let a=draft;screen(index!=null?'Edit arrow':'Arrow',true)
-  let label=field(pane,'Label in the middle (optional)',a.text||'','text','Γ -> M cut, same k_F, T_c shift')
-  let row=add(pane,'div','','row'),wrap=add(row,'label','Ends'),head=add(wrap,'select')
-  for(let [v,t] of [['end','→  One end'],['both','↔  Both ends'],['start','←  Start only'],['none','—  Line only']])add(head,'option',t).value=v
-  head.value=a.head||'end'
-  let color=field(row,'Color',a.color,'color');color.style.width='64px'
-  let wd=slider(row,'Width ',a.width,1,8,.5,' px'),size=slider(row,'Label ',a.size,8,28,1,' px'),bend=slider(row,'Curve ',a.bend||0,-.6,.6,.05,'')
-  let row2=add(pane,'div','','row'),dash=check(row2,'Dashed',a.dash),math=check(row2,'Auto math',a.math!==false)
-  function sync(){Object.assign(draft,{text:label.value,head:head.value,color:color.value,width:+wd.value,size:+size.value,bend:+bend.value,dash:dash.checked,math:math.checked});redraw()}
-  for(let e of [label,head,color,wd,size,bend,dash,math]){e.addEventListener('input',sync);e.addEventListener('change',sync)}
+  hidePane();pop.replaceChildren()
+  let a=draft,head=add(pop,'div','','phead');add(head,'b',index!=null?'Edit arrow':'Arrow');add(head,'span','Enter saves','mut')
+  let label=add(pop,'input');label.value=a.text||'';label.placeholder='Label in the middle (optional): Γ -> M, same k_F'
+  let ends=add(pop,'div','','row'),heads={}
+  for(let [v,t,tt] of [['end','→','One end'],['both','↔','Both ends'],['start','←','Start'],['none','—','Line only']]){let b=btn(ends,t,()=>{draft.head=v;paintHeads();redraw()},'tg');b.title=tt;heads[v]=b}
+  let paintHeads=()=>{for(let [v,b] of Object.entries(heads))b.classList.toggle('on',draft.head===v)};paintHeads()
+  let r1=add(pop,'div','','row'),wd=slider(r1,'Width ',a.width,.5,6,.1,''),size=slider(r1,'Label ',a.size,8,28,1,'')
+  let r2=add(pop,'div','','row'),bend=slider(r2,'Curve ',a.bend||0,-.6,.6,.05,''),dash=toggle(r2,'Dashed',a.dash),math=toggle(r2,'Math',a.math!==false)
+  function sync(){Object.assign(draft,{text:label.value,width:+wd.value,size:+size.value,bend:+bend.value,dash:dash.checked,math:math.checked});redraw()}
+  for(let e of [label,wd,size,bend,dash,math]){e.addEventListener('input',sync);e.addEventListener('change',sync)}
   function commit(){
    let m={...draft,text:draft.text.trim()};delete m._i
    setPref('arrowStyle',JSON.stringify(Object.fromEntries(Object.keys(ARROW_STYLE).map(k=>[k,m[k]]))))
    draft=null;storeMark(m,index)
   }
   label.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();try{commit()}catch(err){msg(err.message)}}else if(e.key==='Escape'){e.preventDefault();hide()}})
-  let act=add(pane,'div','','row')
-  btn(act,'Save arrow',commit,'primary')
-  btn(act,'Swap ends',()=>{Object.assign(draft,{x1:draft.x2,y1:draft.y2,x2:draft.x1,y2:draft.y1});redraw()})
-  btn(act,'Redraw',()=>{let keep={...draft};pane.hidden=true;arrowTool(keep)})
+  let act=add(pop,'div','','row end')
+  btn(act,'Swap ends',()=>{Object.assign(draft,{x1:draft.x2,y1:draft.y2,x2:draft.x1,y2:draft.y1});redraw()},'ghost')
+  btn(act,'Redraw',()=>{let keep={...draft};pop.hidden=true;arrowTool(keep)},'ghost')
   if(index!=null)btn(act,'Delete',()=>{if(w.confirm('Delete this arrow?')){draft=null;p.marks.splice(index,1);save(true);hide();redraw()}},'danger')
   btn(act,'Cancel',hide)
-  add(pane,'small','Click an arrow or its label on the page to edit it later.')
-  sync();label.focus()
+  btn(act,'Save',commit,'primary')
+  sync();placePop(!!a.right,a.page,(a.x1+a.x2)/2,Math.max(a.y1,a.y2));label.focus()
  }
 
  // ----- lists -----
@@ -1001,54 +1173,138 @@ async function openSHO(reader){
   else jump(a.points[0].page,!!a.points[0].right)
  }
  function marks(){
-  screen('Passage notes')
-  if(!p.marks.length)add(pane,'p','Use Text, Arrow or Link to place your first note.')
+  screen('Notes')
+  if(!p.marks.length)add(pane,'p','Use Text, Arrow or Link to make your first note.')
   p.marks.forEach((a,i)=>{
    let k=kindOf(a),row=add(pane,'div','','row')
-   btn(row,'Edit',()=>editMark(i))
-   btn(row,'p. '+a.page,()=>{goMark(a);hide()})
-   let t=add(row,'span');t.style.cssText='flex:1;overflow-wrap:anywhere;color:'+hex(k==='text'?a.ink:a.color,'#154f61')
-   t.append(doc.createTextNode(k==='link'?tagOf(a,i)+'  '+a.label+'  ':k==='arrow'?'Arrow  ':''),fmtMath(doc,a.text||'',a.math!==false))
+   btn(row,'Edit',()=>editMark(i),'ghost')
+   btn(row,'p. '+a.page,()=>{goMark(a);hide()},'ghost')
+   let t=add(row,'span');t.style.cssText='flex:1;overflow-wrap:anywhere'
+   t.append(doc.createTextNode(k==='link'?a.label+'  ':k==='arrow'?'Arrow  ':''),fmtMath(doc,a.text||'',a.math!==false))
   })
  }
- function references(){
-  screen('Reference index')
-  let line=add(pane,'div','','row'),pg=field(line,'Bibliography page',p.refPage||pdf.numPages,'number'),number=field(line,'Reference #',1,'number')
-  pg.style.width=number.style.width='92px'
-  btn(line,'Set right page',()=>{jump(+pg.value);p.refPage=+pg.value;save();hide()})
-  btn(line,'Edit reference',()=>editRef(+number.value),'primary')
-  btn(line,'Rescan PDF',async()=>{
-   msg('Scanning references…')
-   let info=await scan(pdf,()=>dead),manual=Object.fromEntries(Object.entries(p.anchors).filter(([,a])=>a.click))
-   p.anchors={...info.data,...manual}
-   for(let [n,a] of Object.entries(p.anchors))p.refs[n]??={raw:a.raw}
-   if(info.start)p.refPage=info.start
-   save(true);redraw();references();msg(Object.keys(p.anchors).length+' refs · p. '+p.refPage)
-  })
-  let zoom=check(pane,'When following a selection, zoom the right page into the cited entry',pref('focusZoom',true))
+
+ // ----- references: detected list with links and your notes on the left -----
+ function refNumbers(){return [...new Set([...Object.keys(p.refs),...Object.keys(p.anchors)].map(Number))].filter(n=>n>0).sort((a,b)=>a-b)}
+ async function rescan(quiet){
+  if(!quiet)msg('Reading the reference list…')
+  let info=await scan(pdf,()=>dead);if(dead)return
+  let manual=Object.fromEntries(Object.entries(p.anchors).filter(([,a])=>a.click))
+  p.anchors={...info.data,...manual}
+  for(let [n,a] of Object.entries(info.data)){let r=p.refs[n]??={};r.raw=a.raw}
+  let used=new Set(p.marks.flatMap(a=>kindOf(a)==='link'?a.nums:[]).map(String))
+  for(let n of Object.keys(p.refs))if(!p.anchors[n]&&!used.has(n)&&!Object.keys(p.refs[n]).some(k=>k!=='raw'&&p.refs[n][k]))delete p.refs[n]
+  if(info.start)p.refPage=info.start
+  p.scanVersion=SCAN_V;p.supp=!!info.supp;cites=null
+  save(true);redraw();msg(Object.keys(info.data).length+' references'+(p.refPage?' · p. '+p.refPage:''))
+  if(view==='References')board()
+ }
+ async function findDOIs(note){
+  if(busy)throw Error('Another task is still running.')
+  let nums=refNumbers().filter(n=>!p.refs[n]?.doi&&cleanRaw(p.refs[n]?.raw||'').length>12),hit=0,done=0
+  if(!nums.length){note.textContent='Every reference already has a DOI, or there is nothing to look up.';return}
+  busy=true
+  try{
+   for(let n of nums){
+    if(dead||view!=='References')break
+    note.textContent='Looking up '+(++done)+' of '+nums.length+' on Crossref…'
+    let r=p.refs[n]??={},g=parseRef(r.raw||'')
+    let found=crossrefMatch(await crossref(g.raw),g)
+    if(found){r.doi=found.doi;r.cr=found.cr;hit++}
+    await wait(150)
+   }
+  }catch(e){note.textContent=e.message;busy=false;save(true);return}
+  busy=false;save(true);msg(hit+' DOIs found')
+  if(view==='References'){board();let st=pane.querySelector('small.status');if(st)st.textContent=hit+' of '+nums.length+' matched on Crossref. Entries without a DOI link to a Google Scholar search.'}
+ }
+ function board(){
+  screen('References',false,true)
+  let top=add(pane,'div','','row')
+  let q=add(top,'input','','grow');q.placeholder='[1]-[5] note   or   [1], [4], [8] note, then Enter';q.setAttribute('aria-label','Link references')
+  let note
+  q.addEventListener('keydown',e=>{if(e.key!=='Enter')return;e.preventDefault();try{if(quickLink(q.value))pane.querySelector('input.grow')?.focus()}catch(err){note.textContent=err.message}})
+  btn(top,'Find DOIs',()=>findDOIs(note),'ghost').title='Look up each entry on Crossref to add its DOI, title and journal'
+  btn(top,'Rescan PDF',()=>rescan(),'ghost')
+  let zoom=check(top,'Zoom on follow',pref('focusZoom',true));zoom.title='When you select a sentence on the left, zoom the right page into the cited entry'
   zoom.addEventListener('change',()=>setPref('focusZoom',zoom.checked))
-  add(pane,'p','Check detected entries against the PDF. Author roles and experimental details are yours to record.')
-  for(let n of Object.keys(p.refs).sort((a,b)=>a-b)){
-   let a=p.refs[n],row=add(pane,'div','','row')
-   btn(row,'['+n+'] Edit',()=>editRef(+n))
-   if(p.anchors[n])btn(row,'Show',()=>focusRefs([{...p.anchors[n],n:+n}]))
-   let txt=add(row,'span',a.title||cleanRaw(a.raw)||'Add details');txt.style.flex=1
+  note=add(pane,'small','','status')
+  let nums=refNumbers(),found=Object.keys(p.anchors).length
+  note.textContent=found?found+' references found'+(p.refPage?' from p. '+p.refPage:'')+(p.supp?'. Supplementary references are left out.':'.')+' Click a number to show it in the PDF, a citation to open it.':''
+  if(!nums.length){add(pane,'p','No numbered reference list found. Open the bibliography on the right and choose Rescan PDF, or use Link → Place manually.');return}
+  let wrap=add(pane,'div','','board'),rows=new Map()
+  for(let n of nums){
+   let i=refInfo(p,n),r=p.refs[n]||{},row=add(wrap,'div','','ref')
+   add(row,'div','','mc');add(row,'div','','lc')
+   let no=btn(row,String(n),()=>{let a=p.anchors[n];if(a)return focusRefs([{...a,n}])},'no');no.title=p.anchors[n]?'Show in the PDF':'Not located in the PDF'
+   let bd=add(row,'div','','bd'),cite=add(bd,'a','','cite')
+   cite.href=refURL(i);cite.title=i.doi?'Open https://doi.org/'+i.doi:'Search Google Scholar'
+   cite.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();Zotero.launchURL(cite.href)})
+   let src=[i.journal&&['jo',i.journal],i.volume&&['vol',' '+i.volume],i.pages&&['',', '+i.pages],i.year&&['',' ('+i.year+')']].filter(Boolean)
+   if(i.authors||i.title||i.journal){
+    if(i.authors)add(cite,'span',i.authors,'au')
+    if(i.title)add(cite,'span',(i.authors?'. ':'')+i.title,'ti')
+    if(src.length){cite.append(doc.createTextNode(i.authors||i.title?(i.title?'. ':', '):''));for(let [c,t] of src)add(cite,'span',t,c)}
+   }else cite.textContent=i.raw||'Reference '+n
+   let meta=add(bd,'div','','meta')
+   if(i.doi)add(meta,'span','DOI','tag')
+   for(let k of ['first','pi','material','technique','conditions'])if(r[k])add(meta,'span',(k==='pi'?'PI ':k==='first'?'First ':'')+r[k],'tag')
+   btn(meta,'Edit',()=>editRef(n),'mini')
+   rows.set(n,{row,no})
+  }
+  let ov=add(wrap,'div','','ov')
+  layoutBoard(wrap,ov,rows)
+ }
+ function layoutBoard(wrap,ov,rows){
+  ov.replaceChildren()
+  let order=[...rows.keys()],idx=new Map(order.map((n,i)=>[n,i]))
+  let groups=p.marks.map((a,i)=>[a,i]).filter(([a])=>kindOf(a)==='link').map(([a,i])=>{
+   let ns=a.nums.filter(n=>idx.has(n));if(!ns.length)return null
+   return {a,i,ns,top:Math.min(...ns.map(n=>idx.get(n))),bot:Math.max(...ns.map(n=>idx.get(n)))}
+  }).filter(Boolean).sort((x,y)=>x.top-y.top||(x.bot-x.top)-(y.bot-y.top))
+  let ends=[]
+  for(let g of groups){let l=ends.findIndex(e=>e<g.top);if(l<0){l=ends.length;ends.push(g.bot)}else ends[l]=g.bot;g.lane=l}
+  wrap.style.setProperty('--lanes',(Math.max(1,ends.length)*11+12)+'px')
+  let first=rows.get(order[0]),mc=first.row.children[0],lc=first.row.children[1]
+  let memoR=mc.offsetLeft+mc.offsetWidth,laneR=lc.offsetLeft+lc.offsetWidth,numL=first.no.offsetLeft+4
+  let yOf=n=>{let {row,no}=rows.get(n);return row.offsetTop+no.offsetTop+Math.min(no.offsetHeight||20,22)/2}
+  let line=(css,g)=>{let e=add(ov,'div','','ln');e.style.cssText=css;e.title=(g.a.label||'')+(g.a.text?'  '+plainMath(g.a.text):'');e.addEventListener('click',ev=>{ev.stopPropagation();linkEditor(g.i)});return e}
+  let H=(x,y,wd,op='')=>'left:'+x+'px;top:'+(y-4)+'px;width:'+Math.max(1,wd)+'px;height:9px;background:linear-gradient(currentColor,currentColor) center/100% 1px no-repeat;'+op
+  let V=(x,y1,y2)=>'left:'+(x-4)+'px;top:'+y1+'px;width:9px;height:'+Math.max(1,y2-y1)+'px;background:linear-gradient(currentColor,currentColor) center/1px 100% no-repeat'
+  let used=[]
+  for(let g of groups){
+   let a=g.a,x=laneR-7-g.lane*11,ys=g.ns.map(yOf),y1=Math.min(...ys),y2=Math.max(...ys)
+   line(V(x,y1,y2),g)
+   for(let n of g.ns){if(a.range&&n!==a.nums[0]&&n!==a.nums.at(-1))continue;line(H(x,yOf(n),numL-x),g)}
+   let my=y1
+   for(let k=0;k<40;k++){let hit=used.find(([s,e])=>my-9<e&&my+9>s);if(!hit)break;my=hit[1]+11}
+   if(my>y2+2)line(V(x,y2,my),g).style.opacity='.4'
+   line(H(memoR-8,my,x-memoR+8,'opacity:.45'),g)
+   let memo=add(ov,'div','','memo');memo.style.cssText='left:0;width:'+Math.max(60,memoR-8)+'px;top:'+(my-9)+'px'
+   try{memo.contentEditable='plaintext-only'}catch{memo.contentEditable='true'}
+   if(memo.contentEditable!=='plaintext-only')memo.contentEditable='true'
+   memo.title='Click to write. Enter saves.'
+   let show=()=>memo.replaceChildren(fmtMath(doc,a.text||'',a.math!==false))
+   show()
+   memo.addEventListener('focus',()=>{memo.textContent=a.text||''})
+   memo.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();memo.blur()}else if(e.key==='Escape'){e.preventDefault();memo.textContent=a.text||'';memo.blur()}})
+   memo.addEventListener('blur',()=>{let t=(memo.textContent||'').trim();if(t!==(a.text||'')){a.text=t;save(true);redraw()}show()})
+   used.push([my-9,my-9+Math.max(18,memo.offsetHeight||18)])
   }
  }
  function editRef(n){
   if(!Number.isInteger(n)||n<1||n>9999)throw Error('Choose a reference number between 1 and 9999.')
-  let a=p.refs[n]||{};screen('Reference ['+n+']')
-  if(a.raw)add(pane,'p',cleanRaw(a.raw))
+  let a=p.refs[n]||{},i=refInfo(p,n);screen('Reference ['+n+']')
+  if(a.raw)add(pane,'p',cleanRaw(a.raw)).style.color='var(--mut)'
   let grid=add(pane,'div','','grid'),inputs={}
-  for(let [k,name] of Object.entries(fields))inputs[k]=field(grid,name,a[k],'text',({material:'Bi2212-OP78',technique:'Time-resolved ARPES',conditions:'10 K, 70 meV pump'})[k]||'')
-  let row=add(pane,'div','','row')
-  btn(row,'Save reference',()=>{for(let k in inputs)a[k]=inputs[k].value.trim();p.refs[n]=a;delete p.map;save(true);references()},'primary')
-  btn(row,'Back',references)
-  btn(row,'Delete entry',()=>{if(p.marks.some(a=>kindOf(a)==='link'&&a.nums.includes(n)))throw Error('Remove linked marks first.');if(w.confirm('Delete this reference entry?')){delete p.refs[n];delete p.map;save(true);references()}},'danger')
+  for(let [k,name] of Object.entries(fields))inputs[k]=field(grid,name,a[k],'text',({title:i.title,journal:i.journal,year:i.year,first:i.first,material:'Bi2212-OP78',technique:'Time-resolved ARPES',conditions:'10 K, 70 meV pump'})[k]||'')
+  let doiIn=field(pane,'DOI',a.doi||'','text','10.1103/…')
+  let row=add(pane,'div','','row end')
+  btn(row,'Back',board)
+  btn(row,'Delete entry',()=>{if(p.marks.some(a=>kindOf(a)==='link'&&a.nums.includes(n)))throw Error('Remove linked marks first.');if(w.confirm('Delete this reference entry?')){delete p.refs[n];delete p.map;save(true);board()}},'danger')
+  btn(row,'Save',()=>{for(let k in inputs)a[k]=inputs[k].value.trim();a.doi=doiIn.value.trim().replace(/^https?:\/\/(dx\.)?doi\.org\//,'');p.refs[n]=a;delete p.map;save(true);board()},'primary')
  }
 
  // ----- map -----
- function refNumbers(){return [...new Set([...Object.keys(p.refs),...Object.keys(p.anchors)].map(Number))].filter(n=>n>0).sort((a,b)=>a-b)}
  async function citeIndex(){
   let list=new Map(),pages={},last=Math.min(pdf.numPages,p.refPage||pdf.numPages)
   let put=(page,text,nums)=>{
@@ -1109,9 +1365,9 @@ async function openSHO(reader){
   let row=add(pane,'div','','row')
   btn(row,p.map?'Rebuild my links':'Build my links',()=>{p.map=graphData(p);save(true);mapScreen()},'primary')
   let note
-  btn(row,p.ai?'Regenerate AI relations':'Generate AI relations',()=>generateAI(note))
+  btn(row,p.ai?'Regenerate AI relations':'Generate AI relations',()=>generateAI(note),'ghost')
   let model=add(row,'input');model.value=pref('model','claude-sonnet-5-6');model.title='Claude model used for AI relations';model.setAttribute('aria-label','Claude model')
-  model.style.cssText='width:170px;display:inline-block;margin:0'
+  model.style.width='170px'
   model.addEventListener('change',()=>setPref('model',model.value.trim()||'claude-sonnet-5-6'))
   if(claudeKey||pref('apiKey',''))btn(row,'Forget API key',()=>{claudeKey='';setPref('apiKey','');mapScreen()})
   if(p.ai)btn(row,'Delete AI map',()=>{if(w.confirm('Delete the AI relations for this paper? Your own links stay.')){delete p.ai;save(true);mapScreen()}},'danger')
@@ -1167,7 +1423,7 @@ async function openSHO(reader){
   let include=check(pane,'Include reference index',p.includeRefs!==false)
   let withMap=check(pane,'Include my map and source page numbers',!!p.map);withMap.disabled=!p.map
   let withAI=check(pane,'Include AI-suggested relations (labelled as AI)',false);withAI.disabled=!p.ai
-  add(pane,'small','Only the title, the text below and the maps you tick are public. Daily entries and passage memos stay private. Build or generate maps under Map first.')
+  add(pane,'small','Only the title, the text below and the maps you tick are public. Daily entries and passage notes stay private. Build or generate maps under Map first.')
   let preview=field(pane,'Public review preview · edit before publishing','','area')
   preview.style.minHeight='145px'
   function refresh(){preview.value=summarize(p,include.checked)}
@@ -1177,7 +1433,7 @@ async function openSHO(reader){
   function rebuild(){customized=false;delete p.publicDraft;refresh();save()}
   include.onchange=()=>{if(customized&&!w.confirm('Replace edited preview with the current summary and selected references?')){include.checked=!include.checked;return}p.includeRefs=include.checked;rebuild()}
   summary.oninput=()=>{p.summary=summary.value;if(!customized)refresh();save()}
-  btn(pane,'Rebuild preview from summary and references',()=>{if(!customized||w.confirm('Replace your edited preview?'))rebuild()})
+  btn(pane,'Rebuild preview from summary and references',()=>{if(!customized||w.confirm('Replace your edited preview?'))rebuild()},'ghost')
   add(pane,'small','An edited preview is saved separately. Rebuild to include later changes to the summary or references.')
   let row=add(pane,'div','','row'),result=add(pane,'p')
   async function submit(final){
@@ -1195,14 +1451,14 @@ async function openSHO(reader){
      busy=true;result.textContent='Private copy saved. Publishing review…'
      await publish(token,p,text,layers)
      result.textContent='Published. GitHub Pages may take a few minutes to rebuild.'
-     btn(row,'View review',()=>Zotero.launchURL('https://'+owner+'.github.io/reviews/sho-'+id+'/'))
+     btn(row,'View review',()=>Zotero.launchURL('https://'+owner+'.github.io/reviews/sho-'+id+'/'),'ghost')
     }
    }catch(e){result.textContent='Local draft saved. '+e.message+' Retry when connected.'}finally{busy=false}
   }
   btn(row,'Generate & publish publicly',()=>submit(true),'primary')
-  btn(row,'Sync private log',()=>submit(false))
-  btn(row,token?'Disconnect':'Connect GitHub',async()=>{if(token)token='';else await connect();review()})
-  btn(row,'Open private panel',()=>{if(!owner)throw Error('Connect GitHub first.');Zotero.launchURL('https://'+owner+'.github.io/research-log/')})
+  btn(row,'Sync private log',()=>submit(false),'ghost')
+  btn(row,token?'Disconnect':'Connect GitHub',async()=>{if(token)token='';else await connect();review()},'ghost')
+  btn(row,'Open private panel',()=>{if(!owner)throw Error('Connect GitHub first.');Zotero.launchURL('https://'+owner+'.github.io/research-log/')},'ghost')
   btn(row,'Unpublish',async()=>{
    if(!w.confirm('Remove this public review from the live site? Its Git history and private notes will remain.'))return
    if(!token&&!await connect())return
@@ -1217,35 +1473,30 @@ async function openSHO(reader){
  }
 
  // ----- toolbar -----
- btn(bar,'Text',textTool).title='Click a spot on either page, then type with a live preview'
- btn(bar,'Arrow',()=>arrowTool()).title='Drag on a page to draw an arrow, then add a label'
- btn(bar,'Link',()=>linkEditor()).title='Group references: [1]-[5] memo or [1], [4], [8] memo'
- let quick=add(bar,'input','','quick');quick.placeholder='[1]-[5] memo, then Enter';quick.setAttribute('aria-label','Quick link: reference numbers and memo')
+ let sep=()=>add(bar,'span','','sep')
+ sep()
+ btn(bar,'Text',textTool).title='Click a spot on either page and write'
+ btn(bar,'Arrow',()=>arrowTool()).title='Drag on a page to draw an arrow'
+ btn(bar,'Link',()=>linkEditor()).title='Group references: [1]-[5] note or [1], [4], [8] note'
+ let quick=add(bar,'input','','quick');quick.placeholder='[1]-[5] note, then Enter';quick.setAttribute('aria-label','Link references')
  quick.addEventListener('keydown',e=>{
   if(e.key!=='Enter')return
   e.preventDefault()
-  try{
-   let g=parseGroup(quick.value),targets=g.range?[g.nums[0],g.nums.at(-1)]:g.nums
-   if(targets.some(n=>!p.anchors[n])){linkEditor(undefined,quick.value);quick.value='';return}
-   storeMark({kind:'link',nums:g.nums,range:g.range,label:fmtNums(g.nums,g.range),text:g.memo,color:nextColor(),tag:'',page:app(r._primaryView).page,auto:true,points:[]})
-   quick.value='';try{jump(p.anchors[g.nums[0]].page)}catch{}
-  }catch(err){msg(err.message)}
+  try{if(quickLink(quick.value)||view==='Link references')quick.value=''}catch(err){msg(err.message)}
  })
- for(let [name,fn] of [['Notes',marks],['References',references],['Map',mapScreen],['Review',review]])btn(bar,name,fn)
+ sep()
+ for(let [name,fn,tt] of [['References',board,'Reference list with your links and notes'],['Notes',marks,'All notes, links and arrows'],['Map',mapScreen,'Reference map'],['Review',review,'Daily log and public review']])btn(bar,name,fn).title=tt
+ sep()
  let follow=btn(bar,'',()=>{setPref('autoFocus',!pref('autoFocus',true));paintFollow()})
- function paintFollow(){let on=pref('autoFocus',true);follow.textContent=on?'Follow on':'Follow off';follow.className=on?'on':'';follow.title='When on, selecting a sentence on the left shows its cited references on the right, zoomed in'}
+ function paintFollow(){let on=pref('autoFocus',true);follow.textContent=on?'Follow on':'Follow off';follow.className=on?'on':'';follow.title='When on, selecting a sentence on the left shows its cited references on the right'}
  paintFollow()
- btn(bar,'×',()=>{if(armed){armed=null;if(draft&&pane.hidden){draft=null;redraw()}msg('Placement cancelled')}else close()}).title='Cancel placement, or close SHO'
+ btn(bar,'×',()=>{if(armed){armed=null;if(draft&&pane.hidden&&pop.hidden){draft=null;redraw()}msg('Cancelled')}else close()}).title='Cancel, or close SHO'
  interval=setInterval(tick,500)
  for(let i=0;i<90&&!app(r._secondaryView)?.pdfDocument;i++)await wait(100)
  if(dead)return
- let info=Object.keys(p.anchors).length?null:await scan(pdf,()=>dead).catch(e=>{Zotero.debug('SHOscan '+e+' '+e.stack);return {data:{},start:0}})
+ if(!Object.keys(p.anchors).length||p.scanVersion!==SCAN_V)await rescan(true).catch(e=>Zotero.debug('SHOscan '+e+' '+e?.stack))
  if(dead)return
- if(info){
-  p.anchors={...info.data,...p.anchors}
-  for(let [n,a] of Object.entries(p.anchors))p.refs[n]??={raw:a.raw}
-  p.refPage=p.refPage||info.start||pdf.numPages
- }
+ p.refPage=p.refPage||pdf.numPages
  await wait(300);if(dead)return
- jump(p.refPage||pdf.numPages);msg(Object.keys(p.anchors).length+' refs · p. '+p.refPage);tick();save()
+ jump(p.refPage);msg(Object.keys(p.anchors).length+' references · p. '+p.refPage);tick();save()
 }
