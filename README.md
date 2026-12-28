@@ -3,21 +3,21 @@
 <p align="center">Keep your place in the paper while you check its references.</p>
 
 <p align="center">
-<a href="https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.2.0.xpi"><img alt="Download version 1.2.0 for Zotero" src="https://img.shields.io/badge/Download-1.2.0%20.xpi-087367?style=for-the-badge"></a>
+<a href="https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.2.1.xpi"><img alt="Download version 1.2.1 for Zotero" src="https://img.shields.io/badge/Download-1.2.1%20.xpi-087367?style=for-the-badge"></a>
 <img alt="Zotero Desktop 10.0.x" src="https://img.shields.io/badge/Zotero-10.0.x-B82C37?style=for-the-badge">
 </p>
 
-When a paper cites **[1], [7], and [12]** in one sentence, what connects those studies? Select the sentence on the left and the bibliography on the right zooms to those entries. Type `[1], [7], [12] same sample` and a bracket appears beside them in the margin. Later, compare the groups you marked with relations suggested by Claude.
+When a paper cites **[1], [7], and [12]** in one sentence, what connects those studies? Select the sentence on the left and the bibliography on the right zooms to those entries. Type `[1], [7], [12] same sample` and a bracket appears beside them in the margin. Later, compare the groups you marked with the connections Claude finds when it reads the paper.
 
 ![Illustrated reading workflow with three references connected to a single passage](workflow.svg)
 
 ## Get started
 
-1. [Download the XPI installer](https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.2.0.xpi). In Firefox, right-click and choose **Save Link As**.
+1. [Download the XPI installer](https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.2.1.xpi). In Firefox, right-click and choose **Save Link As**.
 2. In Zotero Desktop, open **Tools → Plugins → gear → Install Plugin From File…** and choose the downloaded file.
 3. Open a PDF in a tab and click **SHO** on the reader toolbar. The paper stays on the left. The right pane opens near the bibliography.
 
-Reading and annotation work locally without a GitHub account. Installing 1.2.0 over 1.0.x keeps your notes; the plugin ID and local file naming are unchanged. Earlier links and notes switch to the plain ink style, and the reference list is read again once.
+Reading and annotation work locally without a GitHub account. Installing 1.2.1 over 1.0.x keeps your notes; the plugin ID and local file naming are unchanged. Earlier links and notes switch to the plain ink style, and the reference list is read again once.
 
 ## Try it on a paper
 
@@ -29,7 +29,7 @@ Reading and annotation work locally without a GitHub account. Installing 1.2.0 o
 | **Text** | Click a spot on either page and write. A small editor opens next to the spot while the words appear on the page as you type, as if written on the paper. Set size, letter spacing, line height, width, bold and serif. Drag a saved note to move it. |
 | **Arrow** | Drag between two points, for example between panels of a figure. Choose one end, both ends or a plain line, add a label in the middle, curve it, or make it dashed. |
 | **Notes** | Return to the source page, edit a mark or delete it. |
-| **Map** | Build a circular map of your own links. Optionally generate AI relations with Claude and switch each layer on or off. |
+| **Map** | Build a circular map of your own links. Optionally let Claude read the paper and connect its references the way the text discusses them, as a second layer you can switch on and off. |
 | **Review** | Write a daily log and prepare an editable review. GitHub sync and public publishing are optional. |
 
 Everything drawn on the PDF is plain ink with no boxes or colors: black on a white page, and white when Zotero shows the PDF in dark mode.
@@ -44,13 +44,15 @@ Notes, link notes and arrow labels format as you type. `B_1g` becomes B<sub>1g</
 
 ### What the map means
 
-A solid line joins two reference numbers you marked in the same group. Thicker lines indicate repeated pairings. A dashed line is an AI suggestion, colored by type: builds on, theory for, reviews, same method, same system, supports, contrasts. Directed types carry an arrowhead. Node colors show the AI themes. Select a node to see the passages, the pages where it is cited and the reasons Claude gave.
+A solid line joins two reference numbers you marked in the same group. Thicker lines indicate repeated pairings. A dashed line is a connection Claude found in the main text, colored by type: same point, supports, contrasts, builds on, theory for, same method, same system, reviews. Directed types carry an arrowhead. Node colors show the themes Claude found in the paper's argument. Select a node to see what the paper cites it for, the pages where it is cited, and for each connection the passage Claude quoted, with a button to open that page.
 
-Your map describes your reading of one paper. AI relations are suggestions drawn from the reference list and the sentences that cite each entry; check them against the papers.
+### Reading the paper with Claude (optional)
 
-### AI relations with Claude (optional)
+Choose **Map → Read the paper with Claude** and enter an [Anthropic API key](https://console.anthropic.com/settings/keys). SHO collects the main text up to the reference list, writes linked citations such as superscripts as `[n]`, and sends it with the reference list to Claude. Claude returns what the paper cites each reference for, the pairs of references the text connects, and themes that follow the paper's argument. Every connection comes with a quoted passage and its page.
 
-Choose **Map → Generate AI relations** and enter an [Anthropic API key](https://console.anthropic.com/settings/keys). Requests go straight from Zotero to `api.anthropic.com` and are billed to your Anthropic account. The request contains the paper title, the detected reference list, your reference details and the citing sentences from the PDF; it does not include your memos or daily log. The key is kept in memory unless you choose to remember it, in which case it is stored unencrypted in Zotero preferences. **Forget API key** removes it. The model name next to the button defaults to `claude-sonnet-5-6` and can be changed.
+SHO checks each quote against the paper. A connection whose quote cannot be found word for word is drawn faint, marked in the details, and left out of the public page. The **References** list shows what the paper cites each entry for.
+
+Requests go straight from Zotero to `api.anthropic.com` and are billed to your Anthropic account. The request contains the paper title, the reference list, your reference details and the main text; supplementary material, your notes and your daily log are not sent. The key is kept in memory unless you choose to remember it, in which case it is stored unencrypted in Zotero preferences. **Forget API key** removes it. The model name next to the button defaults to `claude-sonnet-5-6` and can be changed.
 
 ### Where your data goes
 
@@ -65,7 +67,7 @@ Choose **Map → Generate AI relations** and enter an [Anthropic API key](https:
 
 1.0.1 was tested in headless Zotero 10.0.11 on Linux with a synthetic PDF.
 
-1.2.0 has been tested in a simulated reader: the plugin code ran against a mock of Zotero's reader, PDF.js and file APIs with a Science-style two-column bibliography followed by a supplementary list. The test covers reference detection, quick links, the References list with notes and Crossref lookups, the note editor, dragging, arrows, selection-driven focus through `(1–4)` text and hyperlink destinations, both map layers with a mocked Claude response, and the review preview. It has not yet been checked in a live Zotero window. Please report anything that looks off.
+1.2.1 has been tested in a simulated reader: the plugin code ran against a mock of Zotero's reader, PDF.js and file APIs with a Science-style two-column bibliography followed by a supplementary list. The test covers reference detection, quick links, the References list with notes and Crossref lookups, the note editor, dragging, arrows, selection-driven focus through `(1–4)` text and hyperlink destinations, both map layers with a mocked Claude reading of the main text and its quote checks, and the review preview. It has not yet been checked in a live Zotero window. Please report anything that looks off.
 
 Selection follow uses Zotero's text selection popup event and the PDF's own link annotations. Numbered references work best with a PDF text layer. For scanned pages, unusual numbering or complex columns, use **References → Rescan PDF** and **Link → Place manually**. Marks are specific to a PDF layout and pane. The reader uses Zotero internals that may change in later versions.
 
