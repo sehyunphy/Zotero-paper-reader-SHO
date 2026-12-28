@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 287" font-family="system-ui, sans-serif">
+<title>Illustration of a passage linked to references 1, 7 and 12</title>
+<rect width="1000" height="287" fill="#112a36" rx="18"/>
+<g font-size="14" font-weight="bold" letter-spacing="2" fill="#8fdbcd">
+<text x="31" y="40">01   PASSAGE</text><text x="405" y="40">02   REFERENCES</text><text x="752" y="40">03   MAP</text></g>
+<g fill="#f6f7f1"><rect x="28" y="62" width="348" height="190" rx="10"/><rect x="396" y="62" width="317" height="190" rx="10"/></g>
+<g font-size="20" fill="#173745" font-family="Georgia, serif">
+<text x="50" y="105">Previous studies used different</text><text x="50" y="134">excitation energies <tspan fill="#a63d1d" font-weight="bold">[1, 7, 12]</tspan>.</text>
+<text x="466" y="110">[1]   Optical response</text><text x="466" y="164">[7]   Pump dependence</text><text x="466" y="218">[12]  Band dynamics</text></g>
+<path d="M452 103H427V211H452M427 157H452" stroke="#d35b37" stroke-width="4" stroke-linecap="round" fill="none"/>
+<rect x="49" y="172" width="299" height="55" rx="7" fill="#d7ede6"/><text x="65" y="206" font-size="17" fill="#165347">Compare pump energies.</text>
+<path d="M854 93L783 211H925Z" fill="none" stroke="#f3a67f" stroke-width="3"/>
+<g fill="#b6e8db"><circle cx="854" cy="93" r="23"/><circle cx="783" cy="211" r="23"/><circle cx="925" cy="211" r="23"/></g>
+<g font-size="19" font-weight="bold" fill="#112a36" text-anchor="middle"><text x="854" y="100">1</text><text x="783" y="218">7</text><text x="925" y="218">12</text></g></svg>
