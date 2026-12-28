@@ -3,9 +3,9 @@
     "paper-reader-sho@local.invalid": {
       "updates": [
         {
-          "version": "1.1.0",
-          "update_link": "https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.1.0.xpi",
-          "update_hash": "sha256:5418b053d61537bdfb335d3ee0442e06b07978bbb06f6cae01d164519d536fd8",
+          "version": "1.2.0",
+          "update_link": "https://raw.githubusercontent.com/sehyunphy/Zotero-paper-reader-SHO/main/Zotero-paper-reader-SHO-1.2.0.xpi",
+          "update_hash": "sha256:c69395a31675368f80644a7db51ed9a59c5825bb909e9bf09ad0113f1d1aa5f3",
           "applications": {
             "zotero": {
               "strict_min_version": "10.0",
