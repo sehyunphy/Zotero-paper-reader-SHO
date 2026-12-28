@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Zotero-paper-reader-SHO",
-  "version": "1.0.1",
-  "description": "Split PDF reading, citation groups, reference maps and a private daily research log.",
+  "version": "1.1.0",
+  "description": "Split PDF reading, citation groups, reference maps, a private daily research log and public reviews with figures, AI themes and a link map.",
   "applications": {
     "zotero": {
       "id": "paper-reader-sho@local.invalid",

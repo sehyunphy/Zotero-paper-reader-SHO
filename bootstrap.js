@@ -53,18 +53,6 @@ function citations(str){
  return [...out].sort((a,b)=>a-b)
 }
 const fields={first:'First author',main:'Other lead authors',pi:'PI / senior author',title:'Title',journal:'Journal',year:'Year',material:'Material',technique:'Technique',conditions:'Conditions'}
-function summarize(p,include=true){
- let rows=[p.authors,p.doi,p.summary].filter(Boolean)
- if(!include||!Object.keys(p.refs).length)return rows.join('\n\n')
- rows.push('', 'REFERENCE INDEX')
- for(let n of Object.keys(p.refs)){
-  let r=p.refs[n]
-  rows.push('['+n+'] '+(r.title||r.raw||'—'))
-  for(let [key,name] of Object.entries(fields))if(key!=='title'&&r[key])rows.push('    '+name+' · '+r[key])
- }
-
- return rows.filter(x=>x!=null).join('\n')
-}
 function graphData(p){
  return {numbers:Object.keys(p.refs).map(Number),groups:p.marks.filter(a=>a.nums.length).map(a=>({nums:a.nums,page:a.page,color:a.color,text:a.text,label:a.label}))}
 }
@@ -128,32 +116,239 @@ async function unpublish(t,id){
  await site(t,id,'DELETE',{sha:file.sha,message:'Unpublish SHO review'})
 }
 function escapeHTML(s){return String(s).replace(/[&<>"'{}]/g,c=>'&#'+c.charCodeAt(0)+';')}
-function publicMap(map){
- if(!map?.groups?.length)return ''
- let ids=[...new Set(map.groups.flatMap(g=>g.nums))].sort((a,b)=>a-b)
- let html='<h2>Co-cited references</h2><p>Each row shows the references marked together on one source page.</p>'
- let nums=ids.slice(0,32)
- if(ids.length<=32){
-  let pos=new Map(nums.map((n,i)=>[n,[Math.round(320+278*Math.cos(2*Math.PI*i/nums.length)),Math.round(212+178*Math.sin(2*Math.PI*i/nums.length))]]))
-  html+='<svg viewBox="0 0 640 424" role="img" aria-label="Co-citation network" style="width:100%;background:#152d3a;border-radius:12px">'
-  let edges=new Map()
-  for(let g of map.groups)for(let a of g.nums)for(let b of g.nums)if(a<b){let k=a+','+b;edges.set(k,1+(edges.get(k)||0))}
-  for(let [pair,count] of edges){
-   let [[x,y],[u,v]]=pair.split(',').map(n=>pos.get(+n))
-   html+='<line x1="'+x+'" y1="'+y+'" x2="'+u+'" y2="'+v+'" stroke="#69c2b7" stroke-opacity=".58" stroke-width="'+Math.min(6,count+1)+'"/>'
-  }
-  for(let [n,[x,y]] of pos)html+='<circle cx="'+x+'" cy="'+y+'" r="16" fill="#cfede7"/><text x="'+x+'" y="'+(y+4)+'" text-anchor="middle" font-size="12" fill="#132f3b">'+Number(n)+'</text>'
-  html+='</svg>'
+// ---- Public review (1.1): figures, AI key findings, AI themes + your groups, combined link map, read next
+const THEME_COLORS=['#69c2b7','#f2a65a','#8fb8f0','#e07a9a','#b9d36a','#c9a0f0','#f0d36a','#7fd6e8','#f08a6a','#a8b4c4']
+const refTag=nums=>nums.map(n=>'['+n+']').join(' ')
+function memoTitle(a){let t=String(a.text||'').trim().split(/\n/)[0].trim();return t||('Linked on p. '+a.page)}
+function refLabel(p,n){let r=p.refs?.[n]||{};return (r.title||String(r.raw||'').replace(/^\[?\d+\]?\.?\s*/,'')).slice(0,90).trim()}
+function draftText(p){
+ let out=[],ai=p.ai||{}
+ if(String(p.summary||'').trim())out.push(String(p.summary).trim(),'')
+ if(ai.keyFindings?.length){out.push('## Key findings');for(let k of ai.keyFindings)out.push('- '+k);out.push('')}
+ let groups=[]
+ for(let t of ai.themes||[])groups.push(t.title+' '+refTag(t.refs)+' '+(t.summary||'')+' (AI)')
+ for(let a of (p.marks||[]).filter(a=>a.nums?.length)){
+  let rest=String(a.text||'').trim().split(/\n/).slice(1).join(' ').trim()
+  groups.push(memoTitle(a)+' '+refTag(a.nums)+(rest?' '+rest:'')+' (mine, p. '+a.page+')')
  }
- return html+'<ul>'+map.groups.map(g=>'<li>p. '+Number(g.page)+' · '+g.nums.map(n=>'['+Number(n)+']').join(' ')+'</li>').join('')+'</ul>'
+ if(groups.length){out.push('## Reference annotations (AI generated & by myself)');groups.forEach((g,i)=>out.push((i+1)+'. '+g.replace(/\s+/g,' ').trim()));out.push('')}
+ if(ai.readNext?.length||ai.followUps?.length){
+  out.push('## Read next')
+  for(let r of ai.readNext||[])out.push('- ['+r.ref+'] '+(r.label||refLabel(p,r.ref))+' \u2014 '+r.why)
+  for(let f of ai.followUps||[])out.push('- Newer: '+f.title+' ('+f.cite+')'+(f.doi?' https://doi.org/'+f.doi:''))
+  out.push('')
+ }
+ return out.join('\n').trim()
 }
-function makePublic(p,text,map){
- let title=p.title.replace(/[<>{}\r\n]/g,' ').trim()
- return '---\nlayout: review\nsho_id: '+p.id+'\ntitle: '+JSON.stringify(title)+'\ndate: '+localDay()+'\n---\n<div style="white-space:pre-wrap;overflow-wrap:anywhere">'+escapeHTML(text)+'</div>\n'+publicMap(map)
+function refNumbers(s){
+ let out=new Set()
+ for(let m of String(s).matchAll(/\[(\d{1,4})(?:\s*[-\u2013]\s*(\d{1,4}))?\]/g)){let a=+m[1],b=+(m[2]||m[1]);if(a&&b>=a&&b-a<300)for(let n=a;n<=b;n++)out.add(n)}
+ return [...out].sort((a,b)=>a-b)
 }
-async function publish(t,p,text,map){
+function parseDraft(text){
+ let blocks=[],groups=[],list=null
+ for(let raw of String(text||'').split(/\r?\n/)){
+  let line=raw.trim()
+  if(!line){list=null;continue}
+  let h=line.match(/^#{1,3}\s+(.+)$/)
+  if(h){blocks.push({type:'h',text:h[1]});list=null;continue}
+  let g=line.match(/^(\d+)[.)]\s+(.+)$/)
+  if(g&&/\[\d/.test(g[2])){
+   let body=g[2],tm=body.match(/\((AI|mine[^)]*)\)\s*$/i),tag=tm?tm[1]:''
+   if(tm)body=body.slice(0,tm.index).trim()
+   let first=body.search(/\[\d/),end=0
+   for(let m of body.matchAll(/\[\d{1,4}(?:\s*[-\u2013]\s*\d{1,4})?\]/g))end=m.index+m[0].length
+   let item={n:groups.length+1,title:body.slice(0,first).trim()||('Group '+(groups.length+1)),nums:refNumbers(body),summary:body.slice(end).trim(),mine:/^mine/i.test(tag),tag:tag?(/^ai$/i.test(tag)?'AI':tag.replace(/^mine/i,'Mine')):''}
+   groups.push(item);blocks.push({type:'group',item});list=null;continue
+  }
+  let b=line.match(/^[-*\u2022]\s+(.+)$/)
+  if(b){if(!list){list={type:'ul',items:[]};blocks.push(list)}list.items.push(b[1]);continue}
+  blocks.push({type:'p',text:line});list=null
+ }
+ return {blocks,groups}
+}
+/** Hub-and-cluster SVG: one cell per annotation group, references gathered around the first group they belong to. */
+function groupMap(groups){
+ groups=(groups||[]).filter(g=>g.nums.length)
+ if(!groups.length)return ''
+ const K=groups.length,f=v=>(+v).toFixed(1),rr=10,step=21
+ let home=new Map()
+ groups.forEach((g,i)=>g.nums.forEach(n=>{if(!home.has(n))home.set(n,i)}))
+ let size=groups.map(()=>0);for(let i of home.values())size[i]++
+ let R=Math.max(...size.map(n=>n?32+step*Math.sqrt(n-1)+rr:24)),cell=Math.ceil(2*R+48)
+ const cols=K===1?1:K<=4?2:3,rows=Math.ceil(K/cols),W=cols*cell,H=rows*cell+40
+ let hubs=groups.map((g,i)=>{let row=Math.floor(i/cols),inRow=Math.min(cols,K-row*cols),x0=(cols-inRow)*cell/2+(i%cols)*cell,y0=row*cell;return {x0,y0,x:x0+cell/2,y:y0+cell/2+12}})
+ let pos=new Map(),count=groups.map(()=>0)
+ for(let [n,i] of [...home.entries()].sort((a,b)=>a[0]-b[0])){
+  let k=count[i]++,h=hubs[i],ang=k*2.39996+0.6,rad=32+step*Math.sqrt(k)
+  pos.set(n,{x:Math.max(h.x0+rr+2,Math.min(h.x0+cell-rr-2,h.x+rad*Math.cos(ang))),y:Math.max(h.y0+34,Math.min(h.y0+cell-rr-2,h.y+rad*Math.sin(ang)))})
+ }
+ let col=i=>THEME_COLORS[i%THEME_COLORS.length]
+ let s='<svg class="sho-map" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Reference link map: each cluster is one annotation group, numbers are references" style="width:100%;height:auto;display:block;border-radius:12px;background:#132f3b">'
+ s+='<rect width="'+W+'" height="'+H+'" rx="12" fill="#132f3b"/>'
+ for(let h of hubs)s+='<rect x="'+f(h.x0+6)+'" y="'+f(h.y0+6)+'" width="'+(cell-12)+'" height="'+(cell-12)+'" rx="10" fill="#ffffff" fill-opacity=".025"/>'
+ groups.forEach((g,i)=>g.nums.forEach(n=>{let p=pos.get(n),h=hubs[i],own=home.get(n)===i
+  s+='<line x1="'+f(h.x)+'" y1="'+f(h.y)+'" x2="'+f(p.x)+'" y2="'+f(p.y)+'" stroke="'+col(i)+'" stroke-opacity="'+(own?0.4:0.75)+'" stroke-width="'+(own?1:1.5)+'"'+(own?'':' stroke-dasharray="5 4"')+'/>'}))
+ for(let [n,p] of pos){
+  s+='<g><title>Reference ['+n+']</title><circle cx="'+f(p.x)+'" cy="'+f(p.y)+'" r="'+rr+'" fill="#cfede7"/>'
+  s+='<text x="'+f(p.x)+'" y="'+f(p.y+3.6)+'" text-anchor="middle" font-family="system-ui,sans-serif" font-size="'+(n>99?8.6:10)+'" fill="#132f3b">'+n+'</text></g>'
+ }
+ groups.forEach((g,i)=>{
+  let h=hubs[i],c=col(i),max=Math.floor((cell-28)/7.1),t=(g.mine?'Mine \u00b7 ':'')+g.title
+  if(t.length>max)t=t.slice(0,max-1)+'\u2026'
+  s+='<g><title>'+escapeHTML(g.n+'. '+g.title)+'</title>'+(g.mine?'<circle cx="'+f(h.x)+'" cy="'+f(h.y)+'" r="17" fill="#132f3b" stroke="'+c+'" stroke-width="3"/>':'<circle cx="'+f(h.x)+'" cy="'+f(h.y)+'" r="17" fill="'+c+'"/>')
+  s+='<text x="'+f(h.x)+'" y="'+f(h.y+5)+'" text-anchor="middle" font-family="system-ui,sans-serif" font-size="15" font-weight="700" fill="'+(g.mine?c:'#132f3b')+'">'+g.n+'</text></g>'
+  s+='<text x="'+f(h.x0+18)+'" y="'+f(h.y0+28)+'" font-family="system-ui,sans-serif" font-size="13" font-weight="600" fill="'+c+'">'+escapeHTML(t)+'</text>'
+ })
+ s+='<g font-family="system-ui,sans-serif" font-size="12" fill="#cfe3e0"><circle cx="22" cy="'+(H-20)+'" r="7" fill="#69c2b7"/><text x="35" y="'+(H-16)+'">AI theme</text>'
+ s+='<circle cx="118" cy="'+(H-20)+'" r="7" fill="#132f3b" stroke="#f2a65a" stroke-width="2.5"/><text x="131" y="'+(H-16)+'">My group</text>'
+ s+='<line x1="212" y1="'+(H-20)+'" x2="240" y2="'+(H-20)+'" stroke="#cfe3e0" stroke-dasharray="5 4"/><text x="246" y="'+(H-16)+'">also in another group</text>'
+ s+='<text x="'+(W-14)+'" y="'+(H-16)+'" text-anchor="end">'+pos.size+' references, '+K+' groups</text></g></svg>'
+ return s
+}
+const SHO_CSS='<style>.sho-figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1.2rem;margin:1.2em 0 2em}.sho-figs figure{margin:0}.sho-figs img{width:100%;height:auto;border-radius:6px;border:1px solid var(--rule,#d8dce1);background:#fff}.sho-figs figcaption{font-size:.92em;margin-top:.45em;line-height:1.4}.sho-credit{display:block;font-family:var(--sans,system-ui);font-size:.78em;color:var(--muted,#5a6470);margin-top:.2em}.sho-groups{list-style:none;padding:0;margin:.6em 0 1.6em}.sho-groups li{display:grid;grid-template-columns:2rem 1fr;gap:0 .7rem;padding:.85em 0;border-top:1px solid var(--rule,#d8dce1);margin:0}.sho-n{width:1.7rem;height:1.7rem;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-family:var(--sans,system-ui);font-size:.8rem;font-weight:600;color:#132f3b;margin-top:.1em}.sho-n.mine{background:transparent;border:2.5px solid}.sho-tag{font-family:var(--sans,system-ui);font-size:.72rem;padding:.05em .55em;border-radius:1em;border:1px solid var(--rule,#d8dce1);color:var(--muted,#5a6470);margin-left:.5em;vertical-align:.15em;white-space:nowrap}.sho-refs{font-family:var(--sans,system-ui);font-size:.8rem;color:var(--muted,#5a6470);font-variant-numeric:tabular-nums;margin:.2em 0 .3em;line-height:1.6}.sho-ref{white-space:nowrap}.sho-note{font-family:var(--sans,system-ui);font-size:.85rem;color:var(--muted,#5a6470)}.sho-map{margin:.4em 0 1.6em}</style>\n'
+function inlineHTML(s){return escapeHTML(s).replace(/\[(\d{1,4})\]/g,'<span class="sho-ref">[$1]</span>').replace(/(https?:\/\/[^\s<]+)/g,'<a href="$1">$1</a>')}
+function makePublic(p,text,opts={}){
+ const plain=v=>String(v||'').replace(/[<>{}\r\n]/g,' ').replace(/\s+/g,' ').trim()
+ let title=plain(p.title),{blocks,groups}=parseDraft(text),paper=plain([p.journal,p.year].filter(Boolean).join(' '))
+ // The review layout shows paper, link and authors in its header.
+ let out='---\nlayout: review\nsho_id: '+p.id+'\ntitle: '+JSON.stringify(title)+'\ndate: '+localDay()+'\n'
+ if(paper)out+='paper: '+JSON.stringify(paper)+'\n'
+ if(p.doi&&/^10\.\d{4,9}\/\S+$/.test(p.doi))out+='link: '+JSON.stringify('https://doi.org/'+p.doi)+'\n'
+ if(p.authors)out+='authors: '+JSON.stringify(plain(p.authors))+'\n'
+ out+='---\n'+SHO_CSS+'<div class="sho-review">'
+ let figs=opts.figures||[]
+ if(figs.length){
+  let credit='From '+[p.authors,[p.journal,p.year].filter(Boolean).join(' ')].filter(Boolean).join(', ')+'.'
+  out+='<div class="sho-figs">'+figs.map((g,i)=>'<figure><img src="'+escapeHTML(g.src)+'" alt="'+escapeHTML(g.caption||'Figure '+(i+1))+'" loading="lazy"><figcaption>'+inlineHTML(g.caption||'Figure '+(i+1))+(g.page?' (p. '+Number(g.page)+')':'')+'<span class="sho-credit">'+escapeHTML(credit)+'</span></figcaption></figure>').join('')+'</div>\n'
+ }
+ let inGroups=false,mapDone=!opts.map
+ const map=()=>{if(mapDone)return '';mapDone=true;let svg=groupMap(groups);return svg?'<h2>Reference link map</h2><p class="sho-note">Each hub is one annotation above and each dot is a reference. Filled hubs are AI themes, outlined hubs are my groups, and dashed lines mark references that also belong to another group.</p>'+svg+'\n':''}
+ for(let b of blocks){
+  if(b.type!=='group'&&inGroups){out+='</ol>\n'+map();inGroups=false}
+  if(b.type==='h')out+='<h2>'+inlineHTML(b.text)+'</h2>\n'
+  else if(b.type==='p')out+='<p>'+inlineHTML(b.text)+'</p>\n'
+  else if(b.type==='ul')out+='<ul>'+b.items.map(x=>'<li>'+inlineHTML(x)+'</li>').join('')+'</ul>\n'
+  else{
+   if(!inGroups){out+='<ol class="sho-groups">';inGroups=true}
+   let g=b.item,c=THEME_COLORS[(g.n-1)%THEME_COLORS.length]
+   out+='<li><span class="sho-n'+(g.mine?' mine':'')+'" style="'+(g.mine?'border-color:'+c+';color:'+c:'background:'+c)+'">'+g.n+'</span><div><strong>'+inlineHTML(g.title)+'</strong>'+(g.tag?'<span class="sho-tag">'+escapeHTML(g.tag)+'</span>':'')
+   out+='<div class="sho-refs">'+g.nums.map(n=>'<span class="sho-ref">['+n+']</span>').join(' ')+'</div>'+(g.summary?'<div>'+inlineHTML(g.summary)+'</div>':'')+'</div></li>'
+  }
+ }
+ if(inGroups)out+='</ol>\n'
+ return out+map()+'</div>\n'
+}
+// ---- AI (uses the settings and key saved by Paper Annotation SHO)
+const AI_ORIGIN='chrome://paper-annotation-sho'
+function aiPref(k,d){try{let v=Zotero.Prefs.get('shoa.'+k);return v==null||v===''?d:v}catch(e){return d}}
+function aiProvider(){return aiPref('ai.provider','anthropic')}
+function aiModel(){let p=aiProvider();return aiPref('ai.model',{anthropic:'claude-sonnet-5-6',openai:'gpt-5-mini',gemini:'gemini-2.5-flash',custom:'llama3.1'}[p]||'')}
+function aiKey(p){try{let l=Services.logins.findLogins(AI_ORIGIN,null,'shoa-'+p);if(l?.length)return l[0].password}catch(e){}return aiPref('ai.key.'+p,'')}
+async function askKey(w){
+ let obj={value:''}
+ if(!Services.prompt.promptPassword(w,'AI for SHO reviews','Paste a Claude API key. It is saved in Zotero\u2019s password manager and shared with Paper Annotation SHO.',obj,null,{}))throw Error('No API key. Nothing sent.')
+ let key=obj.value.trim();obj.value='';if(!key)throw Error('No API key. Nothing sent.')
+ try{let info=Components.classes['@mozilla.org/login-manager/loginInfo;1'].createInstance(Components.interfaces.nsILoginInfo);info.init(AI_ORIGIN,null,'shoa-anthropic','api-key',key,'','');if(Services.logins.addLoginAsync)await Services.logins.addLoginAsync(info);else Services.logins.addLogin(info)}catch(e){Zotero.logError(e)}
+ return key
+}
+async function askAI(system,user,w){
+ let p=aiProvider(),key=aiKey(p),model=aiModel(),url,body,headers={'Content-Type':'application/json'}
+ if(!key&&p!=='custom'){if(p!=='anthropic')throw Error('Add your '+p+' key in Paper Annotation SHO settings.');key=await askKey(w)}
+ if(p==='anthropic'){
+  url='https://api.anthropic.com/v1/messages';Object.assign(headers,{'x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'})
+  body={model,max_tokens:16000,system,messages:[{role:'user',content:user}],output_config:{effort:'medium'}}
+ }else if(p==='gemini'){
+  url='https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent';headers['x-goog-api-key']=key
+  body={systemInstruction:{parts:[{text:system}]},contents:[{role:'user',parts:[{text:user}]}],generationConfig:{responseMimeType:'application/json'}}
+ }else{
+  url=(p==='custom'?aiPref('ai.baseURL','http://localhost:11434/v1'):'https://api.openai.com/v1').replace(/\/+$/,'')+'/chat/completions';if(key)headers.Authorization='Bearer '+key
+  body={model,messages:[{role:'system',content:system},{role:'user',content:user}]};if(p==='openai')body.response_format={type:'json_object'}
+ }
+ const send=()=>fetch(url,{method:'POST',headers,body:JSON.stringify(body),credentials:'omit',cache:'no-store'})
+ let r=await send(),data=await r.json().catch(()=>null)
+ if(p==='anthropic'&&r.status===400&&body.output_config&&/output_config|effort/i.test(JSON.stringify(data||''))){delete body.output_config;r=await send();data=await r.json().catch(()=>null)}
+ if(!r.ok)throw Error('AI request failed: '+(data?.error?.message||('HTTP '+r.status)))
+ if(p==='anthropic')return (data.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('')
+ if(p==='gemini')return (data.candidates?.[0]?.content?.parts||[]).map(x=>x.text||'').join('')
+ return data.choices?.[0]?.message?.content||''
+}
+async function paperText(pdf,limit){
+ let parts=[],len=0
+ for(let i=1;i<=pdf.numPages&&len<limit;i++){
+  let obj=await pdf.getPage(i),page=obj.wrappedJSObject||obj,content=await page.getTextContent(),items=(content.wrappedJSObject||content).items,s=''
+  for(let j=0;j<items.length;j++)s+=(items[j].str||'')+' '
+  s=s.replace(/\s+/g,' ').trim();parts.push('[page '+i+'] '+s);len+=s.length
+ }
+ return parts.join('\n').slice(0,limit)
+}
+function aiPrompt(p,body){
+ let refs=Object.keys(p.refs||{}).map(Number).sort((a,b)=>a-b),max=refs.length?refs[refs.length-1]:0
+ let list=refs.map(n=>'['+n+'] '+String(p.refs[n].title||p.refs[n].raw||'').replace(/\s+/g,' ').slice(0,170)).join('\n').slice(0,26000)
+ let mine=(p.marks||[]).filter(a=>a.nums?.length).map(a=>'- p. '+a.page+' '+refTag(a.nums)+' '+String(a.text||'').replace(/\s+/g,' ').slice(0,200)).join('\n')
+ let system='You are a careful research assistant for an experimental condensed-matter physicist. Read the paper and return ONLY a JSON object, with no prose and no code fences. Never invent references or results.'
+ let user=['Researcher focus: '+aiPref('focus','time-resolved ARPES and ultrafast spectroscopy of quantum materials'),
+  'Paper: '+p.title+' | '+(p.authors||'')+' | '+[p.journal,p.year].filter(Boolean).join(' ')+(p.doi?' | DOI '+p.doi:''),
+  p.abstract?'Abstract: '+String(p.abstract).slice(0,3000):'',
+  mine?'The researcher already linked these references on these pages (do not copy them as themes):\n'+mine:'',
+  '','Return JSON with exactly these keys:',
+  '{"key_findings": ["3 to 5 sentences, max 30 words each, the main results or conclusions; cite figure numbers like (Fig. 2) when the text supports it"],',
+  ' "themes": [{"title": "max 8 words", "refs": [reference numbers as integers], "summary": "one sentence, max 25 words, no brackets"}],',
+  ' "read_next": [{"ref": reference number, "label": "First author et al., Journal Year", "why": "max 20 words, tied to the researcher focus"}]}',
+  'themes: 4 to 8 groups that organise the cited references the way the paper uses them. Include every reference that fits; a reference may sit in more than one theme. Order themes as the paper develops its argument.',
+  'read_next: the 3 references from this paper most worth reading next for the researcher focus.',
+  max?'Use only reference numbers between 1 and '+max+'.':'',
+  '','--- PAPER TEXT (citation numbers in brackets) ---',body,'','--- REFERENCE LIST ---',list].filter(x=>x!=='').join('\n')
+ return {system,user}
+}
+function parseAI(text,p){
+ let t=String(text||'').trim().replace(/^```(?:json)?/i,'').replace(/```\s*$/,'').trim(),a=t.indexOf('{'),b=t.lastIndexOf('}')
+ if(a<0||b<=a)throw Error('The AI reply did not contain JSON.')
+ let o=JSON.parse(t.slice(a,b+1)),known=new Set(Object.keys(p.refs||{}).map(Number)),ok=n=>Number.isInteger(n)&&n>0&&(!known.size||known.has(n))
+ const clean=s=>String(s||'').replace(/\s+/g,' ').trim()
+ return {
+  keyFindings:(o.key_findings||[]).map(clean).filter(Boolean).slice(0,6),
+  themes:(o.themes||[]).map(x=>({title:clean(x.title).slice(0,80)||'Theme',refs:[...new Set((x.refs||[]).map(Number).filter(ok))].sort((a,b)=>a-b),summary:clean(x.summary).replace(/[\[\]]/g,'').slice(0,240)})).filter(x=>x.refs.length).slice(0,10),
+  readNext:(o.read_next||[]).map(x=>({ref:+x.ref,label:clean(x.label).slice(0,90),why:clean(x.why).slice(0,200)})).filter(x=>ok(x.ref)).slice(0,5)
+ }
+}
+async function followUps(doi){
+ if(!doi)return []
+ try{
+  let w=await (await fetch('https://api.openalex.org/works/doi:'+encodeURI(doi)+'?select=id',{credentials:'omit'})).json(),id=String(w.id||'').split('/').pop()
+  if(!id)return []
+  let r=await (await fetch('https://api.openalex.org/works?filter=cites:'+id+'&sort=cited_by_count:desc&per-page=3&select=display_name,publication_year,doi,cited_by_count,authorships,primary_location',{credentials:'omit'})).json()
+  return (r.results||[]).map(x=>{let first=String(x.authorships?.[0]?.author?.display_name||'').split(' ').pop(),j=x.primary_location?.source?.display_name||''
+   return {title:String(x.display_name||'').replace(/<[^>]+>/g,''),cite:[first?first+' et al.':'',j,x.publication_year,x.cited_by_count+' citations'].filter(Boolean).join(', '),doi:String(x.doi||'').replace(/^https?:\/\/doi\.org\//,'')}})
+ }catch(e){Zotero.debug('SHO follow-ups '+e);return []}
+}
+async function aiDraft(p,pdf,w){
+ let body=await paperText(pdf,70000)
+ let {system,user}=aiPrompt(p,body)
+ let out=parseAI(await askAI(system,user,w),p)
+ out.followUps=await followUps(p.doi);out.model=aiModel();out.at=Date.now()
+ return out
+}
+// ---- Figures: Zotero image annotations (Select Area tool) on this PDF
+function figureAnns(file){try{return file.getAnnotations().filter(a=>a.annotationType==='image').sort((a,b)=>String(a.annotationSortIndex||'').localeCompare(String(b.annotationSortIndex||'')))}catch(e){return []}}
+function annPage(a){try{return +a.annotationPageLabel||JSON.parse(a.annotationPosition).pageIndex+1}catch(e){return 0}}
+async function figureBytes(file,a){
+ let path;try{path=Zotero.Annotations.getCacheImagePath(a)}catch(e){return null}
+ if(!await IOUtils.exists(path)){try{await Zotero.PDFRenderer.renderAttachmentAnnotations(file.id)}catch(e){Zotero.debug('SHO render '+e)}}
+ return await IOUtils.exists(path)?IOUtils.read(path):null
+}
+function b64(bytes){let s='';for(let i=0;i<bytes.length;i+=0x8000)s+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));return btoa(s)}
+async function asset(t,rel,bytes){
+ let url=repoURL()+owner+'.github.io/contents/'+rel,headers={Authorization:'Bearer '+t,Accept:'application/vnd.github+json','Content-Type':'application/json'}
+ let old=await fetch(url,{headers,credentials:'omit',cache:'no-store',redirect:'error'}),sha=old.ok?(await old.json()).sha:undefined
+ let r=await fetch(url,{method:'PUT',headers,credentials:'omit',redirect:'error',body:JSON.stringify({message:'Add SHO review figure',content:b64(bytes),sha})})
+ if(!r.ok)throw Error('Figure upload failed: GitHub '+r.status+'. Check Contents write access to '+owner+'.github.io.')
+}
+async function publish(t,p,text,opts={}){
+ let figs=[]
+ for(let [i,g] of (opts.figures||[]).entries()){let rel='assets/sho/'+p.id.slice(0,16)+'/fig-'+(i+1)+'.png';await asset(t,rel,g.bytes);figs.push({src:'/'+rel,caption:g.caption,page:g.page})}
  let old=await site(t,p.id)
- let bytes=new TextEncoder().encode(makePublic(p,text,map))
+ let bytes=new TextEncoder().encode(makePublic(p,text,{map:opts.map,figures:figs}))
  if(bytes.length>900000)throw Error('Shorten the review before publishing.')
  await site(t,p.id,'PUT',{sha:old?.sha,content:btoa(Array.from(bytes,v=>String.fromCharCode(v)).join('')),message:'Publish SHO review'})
 }
@@ -228,6 +423,7 @@ async function openSHO(reader){
  let path=PathUtils.join(PathUtils.profileDir,'sho-'+id+'.json')
  let p=await IOUtils.exists(path)?await IOUtils.readJSON(path):{id,days:{},refs:{},marks:[],dirty:[],page:1}
  p.title=item.getField('title')||'Untitled paper';p.authors=item.getField('firstCreator')||'';p.doi=doi;p.total=pdf.numPages
+ let gf=k=>{try{return item.getField(k)||''}catch(e){return ''}};p.journal=gf('publicationTitle');p.year=(gf('date').match(/\d{4}/)||[''])[0];p.abstract=gf('abstractNote')
  let old=r.splitType,oldSize=r._state.splitSize,dead=false,interval,delay,queue=Promise.resolve(),armed=null,bound=new Map(),busy=false
  let host=html(doc,'div');host.id='sho-desk';host.style.cssText='position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:2147483600;max-width:98vw;width:max-content'
  doc.body.append(host)
@@ -457,28 +653,51 @@ async function openSHO(reader){
   let daily=field(pane,'Private research log',log.text,'area','What changed in my understanding today?')
   daily.oninput=()=>{log.text=daily.value;log.edited=true;if(!p.dirty.includes(key))p.dirty.push(key);save()}
   let summary=field(pane,'Review summary',p.summary,'area','Question, evidence, limitations and next steps')
-  let include=field(pane,'Include reference index','', 'checkbox');include.checked=true
-  include.checked=p.includeRefs!==false
-  let withMap=field(pane,'Include generated map and source page numbers','', 'checkbox')
-  withMap.checked=!!p.map;withMap.disabled=!p.map
-  add(pane,'small','Only the title, text below and optional map are public. Daily entries and passage memos stay private. The map uses marked groups. Generate it under Map first.')
-  let preview=field(pane,'Public review preview · edit before publishing','','area')
-  preview.style.minHeight='145px'
-  function refresh(){preview.value=summarize(p,include.checked)}
+  let aiRow=add(pane,'div','','row'),aiInfo=add(pane,'small',p.ai?.at?'AI draft by '+p.ai.model+', '+new Date(p.ai.at).toLocaleString()+'. Edit the preview below before publishing.':'The AI reads this paper and drafts key findings, reference themes and what to read next. It uses the AI settings of Paper Annotation SHO (one request, usually a few cents).')
+  btn(aiRow,p.ai?'Regenerate AI draft':'Generate AI draft',async()=>{
+   if(customized&&!w.confirm('Replace your edited preview with a new draft?'))return
+   aiInfo.textContent='Reading the paper and asking '+aiModel()+'\u2026 this can take a minute.'
+   try{p.ai=await aiDraft(p,pdf,w);save(true);rebuild();aiInfo.textContent='AI draft by '+p.ai.model+'. Edit the preview below before publishing.'}catch(e){aiInfo.textContent=String(e.message||e)}
+  },'primary')
+  let figHead=add(pane,'div','','row');add(figHead,'strong','Figures').style.flex='1';btn(figHead,'Refresh figures',()=>paintFigures())
+  let figList=add(pane,'div')
+  function paintFigures(){
+   figList.replaceChildren();p.figures=p.figures||{}
+   let anns=figureAnns(file)
+   if(!anns.length){add(figList,'small','To add a figure, draw a box around it with Zotero\u2019s Select Area tool, then click Refresh figures. The annotation comment becomes the caption.');return}
+   for(let a of anns){
+    let f=p.figures[a.key]??={on:true,caption:a.annotationComment||''},row=add(figList,'div','','row')
+    let box=add(row,'input');box.type='checkbox';box.checked=f.on;box.onchange=()=>{f.on=box.checked;save()}
+    add(row,'span','p. '+annPage(a))
+    let cap=add(row,'input');cap.value=f.caption;cap.placeholder='Caption';cap.style.flex='1';cap.oninput=()=>{f.caption=cap.value;save()}
+   }
+  }
+  paintFigures()
+  let withMap=field(pane,'Include reference link map (AI themes and my groups)','','checkbox');withMap.checked=p.withMap!==false
+  add(pane,'small','Only the title, the text below, the selected figures and the map are public. Daily entries stay private. The map is drawn from the numbered annotation lines, so edits there change it.')
+  let preview=field(pane,'Public review preview \u00b7 edit before publishing','','area')
+  preview.style.minHeight='220px'
+  let mapBox=add(pane,'div'),mapT
+  function paintMap(){
+   mapBox.replaceChildren();if(!withMap.checked)return
+   let svg=groupMap(parseDraft(preview.value).groups);if(!svg)return
+   try{let d=new doc.defaultView.DOMParser().parseFromString(svg,'image/svg+xml').documentElement;mapBox.append(doc.importNode(d,true))}catch(e){Zotero.debug('SHO map preview '+e)}
+  }
+  withMap.onchange=()=>{p.withMap=withMap.checked;save();paintMap()}
+  function refresh(){preview.value=draftText(p);paintMap()}
   let customized=p.publicDraft!==undefined
   if(customized)preview.value=p.publicDraft;else refresh()
-  preview.oninput=()=>{customized=true;p.publicDraft=preview.value;save()}
+  paintMap()
+  preview.oninput=()=>{customized=true;p.publicDraft=preview.value;save();clearTimeout(mapT);mapT=setTimeout(paintMap,400)}
   function rebuild(){customized=false;delete p.publicDraft;refresh();save()}
-  include.onchange=()=>{if(customized&&!w.confirm('Replace edited preview with the current summary and selected references?')){include.checked=!include.checked;return}p.includeRefs=include.checked;rebuild()}
   summary.oninput=()=>{p.summary=summary.value;if(!customized)refresh();save()}
-  btn(pane,'Rebuild preview from summary and references',()=>{if(!customized||w.confirm('Replace your edited preview?'))rebuild()})
-  add(pane,'small','An edited preview is saved separately. Rebuild to include later changes to the summary or references.')
+  btn(pane,'Rebuild preview from summary, AI draft and my groups',()=>{if(!customized||w.confirm('Replace your edited preview?'))rebuild()})
+  add(pane,'small','An edited preview is saved separately. Rebuild to pick up a new AI draft or new linked groups.')
   let row=add(pane,'div','','row'),result=add(pane,'p')
   async function submit(final){
    if(busy)return
-   let text=preview.value.trim(),map=withMap.checked?p.map:null
-   if(final&&!summary.value.trim()&&!customized){result.textContent='Add a review summary first.';return}
-   if(final&&!text){result.textContent='Check the public preview.';return}
+   let text=preview.value.trim()
+   if(final&&!text){result.textContent='Write a summary or generate the AI draft first.';return}
    save(true)
    if(!token&&!await connect()){result.textContent='Saved locally. Nothing uploaded.';return}
    result.textContent='Syncing private log…'
@@ -486,9 +705,13 @@ async function openSHO(reader){
     if(final){p.review=text;save(true)}
     result.textContent=await sync(final)
     if(final){
-     busy=true;result.textContent='Private copy saved. Publishing review…'
-     await publish(token,p,text,map)
-     result.textContent='Published. GitHub Pages may take a few minutes to rebuild.'
+     busy=true;result.textContent='Private copy saved. Preparing figures…'
+     let figs=[],missing=0
+     for(let a of figureAnns(file)){let f=p.figures?.[a.key];if(!f?.on)continue;let bytes=await figureBytes(file,a);if(bytes)figs.push({bytes,caption:f.caption,page:annPage(a)});else missing++}
+     result.textContent='Publishing review'+(figs.length?' with '+figs.length+' figure(s)':'')+'…'
+     await publish(token,p,text,{map:withMap.checked,figures:figs})
+     if(missing)result.textContent='Published, but '+missing+' figure image(s) were not rendered yet. Open them once in the PDF and publish again.'
+     if(!missing)result.textContent='Published. GitHub Pages may take a few minutes to rebuild.'
      btn(row,'View review',()=>Zotero.launchURL('https://'+owner+'.github.io/reviews/sho-'+id+'/'))
     }
    }catch(e){result.textContent='Local draft saved. '+e.message+' Retry when connected.'}finally{busy=false}
