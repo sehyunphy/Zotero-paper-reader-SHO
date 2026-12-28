@@ -218,6 +218,7 @@ function graphData(p){
  return {numbers:Object.keys(p.refs).map(Number),groups:p.marks.filter(a=>kindOf(a)==='link'&&a.nums.length).map(a=>({nums:a.nums,page:a.page,text:a.text,label:a.label}))}
 }
 const REL={
+ same_claim:['Same point','#e86fb0',false,'is cited for the same point as'],
  builds_on:['Builds on','#e8912d',true,'builds on'],
  theory_for:['Theory for','#c9a400',true,'gives theory for'],
  reviews:['Reviews','#8a96a3',true,'reviews'],
@@ -280,8 +281,8 @@ function drawGraph(doc,box,data,opts={}){
   for(let x of rels){
    if(!pos.has(x.from)||!pos.has(x.to))continue
    let [name,color,dir,verb]=REL[x.type],p1=pos.get(x.from),p2=pos.get(x.to),c=bend(p1,p2,.15)
-   let l=sv('path',canvas,{d:dpath(p1,p2,c),fill:'none',stroke:color,'stroke-opacity':.9,'stroke-width':1.7,'stroke-dasharray':'5 4'})
-   sv('title',l,{}).textContent='AI: ['+x.from+'] '+verb+' ['+x.to+']. '+x.reason
+   let l=sv('path',canvas,{d:dpath(p1,p2,c),fill:'none',stroke:color,'stroke-opacity':x.verified===false?.35:.9,'stroke-width':1.7,'stroke-dasharray':'5 4'})
+   sv('title',l,{}).textContent='AI: ['+x.from+'] '+verb+' ['+x.to+']. '+x.reason+(x.quote?'\n“'+x.quote+'”'+(x.page?' (p. '+x.page+')':''):'')
    if(dir){
     let from=c||p1,dx=p2[0]-from[0],dy=p2[1]-from[1],len=Math.hypot(dx,dy)||1,ux=dx/len,uy=dy/len,tx=p2[0]-ux*(rad+2),ty=p2[1]-uy*(rad+2),s=7
     sv('polygon',canvas,{points:[tx,ty,tx-ux*s-uy*s*.55,ty-uy*s+ux*s*.55,tx-ux*s+uy*s*.55,ty-uy*s-ux*s*.55].map(v=>v.toFixed(1)).join(' '),fill:color})
@@ -299,6 +300,7 @@ function drawGraph(doc,box,data,opts={}){
   if(showAI)for(let [k,[name,color,dir]] of Object.entries(REL))if(rels.some(x=>x.type===k))leg('AI · '+name+(dir?' (→)':''),color,true)
   if(focus){
    el('p',detail,'['+focus+'] '+(opts.label?.(focus)||'')).style.fontWeight='600'
+   let use=showAI&&ai.uses?.[focus];if(use){let u=el('p',detail,'In this paper: '+use.text,'use');if(use.page)el('button',u,'p. '+use.page,'mini').addEventListener('click',()=>opts.go?.(use.page))}
    let row=el('div',detail,'','row'),pages=opts.cites?.[focus]
    if(opts.focusRef)el('button',row,'Show in bibliography','ghost').addEventListener('click',()=>Promise.resolve(opts.focusRef(focus)).catch(()=>{}))
    if(pages?.length){row.append(doc.createTextNode('Cited on'));for(let pg of pages.slice(0,12))el('button',row,'p. '+pg,'ghost').addEventListener('click',()=>opts.go?.(pg))}
@@ -314,12 +316,18 @@ function drawGraph(doc,box,data,opts={}){
      let other=x.from===focus?x.to:x.from,row=el('p',detail),b=el('button',row,'['+other+']','ghost')
      b.addEventListener('click',()=>{sel.value=other;paint()})
      row.append(doc.createTextNode('  '+(x.from===focus?'This':'['+x.from+']')+' '+REL[x.type][3]+' '+(x.to===focus?'this':'['+x.to+']')+'. '+x.reason))
+     if(x.quote){
+      let q=el('div',detail,'','quote');q.append(doc.createTextNode('“'+x.quote+'”'))
+      if(x.page)el('button',q,'p. '+x.page,'mini').addEventListener('click',()=>opts.go?.(x.page))
+      if(x.verified===false)el('span',q,'  Not found word for word in the text.','mut')
+     }
     }
    }else if(!focus&&ai.clusters?.length){
     el('h3',detail,'AI themes')
     ai.clusters.forEach((c,i)=>{let row=el('p',detail),dot=el('span',row,'','dot');dot.style.background=CLUSTER[i%CLUSTER.length];row.append(doc.createTextNode(c.label+'  '+c.refs.map(n=>'['+n+']').join(' ')+(c.summary?'\n'+c.summary:'')))})
    }
-   el('small',detail,'AI relations are suggestions from the reference list and the citing sentences ('+(ai.model||'Claude')+'). Check them against the papers before relying on them.')
+   if(!focus)el('small',detail,'Select a reference to read the passages Claude used as evidence.')
+   el('small',detail,(ai.source==='text'?'Claude read the main text of this paper':'Built from the reference list and citing sentences')+' ('+(ai.model||'Claude')+'). Relations are suggestions; faint lines mark quotes that could not be found word for word.')
   }
   if(ids.length>show.length)el('p',detail,'Showing '+show.length+' of '+ids.length+'. Pick a reference to focus.')
   if(!me.size&&!rels.length)el('p',detail,focus?'No links for this reference with the current layers.':'Nothing to draw yet. Turn on a layer, build your links, or generate AI relations.')
@@ -329,42 +337,75 @@ function drawGraph(doc,box,data,opts={}){
 }
 
 // ---------- Claude ----------
-const AI_SYSTEM='You analyse the reference list of one scientific paper and propose how the cited works relate to each other. Use only the text you are given. Never invent results, years or authors. Reply with a single JSON object and nothing else.'
-function aiPrompt(p,nums,cites){
+const AI_SYSTEM='You are reading one scientific paper to map how the works it cites relate to each other, as the paper itself presents them. Base every statement on the paper\'s main text. Do not use outside knowledge about the cited works beyond what the reference list says. Reply with a single JSON object and nothing else.'
+function aiPrompt(p,nums,body,cites){
  let refs=nums.map(n=>{
   let r=p.refs[n]||{},bits=[refLine(p,n),r.material&&'Material: '+r.material,r.technique&&'Technique: '+r.technique,r.conditions&&'Conditions: '+r.conditions].filter(Boolean)
   return '['+n+'] '+(bits.join(' | ')||'(no text detected)')
  }).join('\n')
- let lines=[],budget=42000,ok=new Set(nums)
- for(let c of cites?.list||[]){
+ let text=String(body||'').slice(0,160000),lines=[],budget=42000,ok=new Set(nums)
+ if(!text)for(let c of cites?.list||[]){
   let ns=c.nums.filter(n=>ok.has(n));if(!ns.length)continue
   let line='p.'+c.page+' cites '+fmtNums(ns)+': '+c.text
   if((budget-=line.length)<0)break
   lines.push(line)
  }
- let limit=Math.min(150,Math.max(10,nums.length*2))
- return 'Paper: '+JSON.stringify(p.title||'')+'\nValid reference numbers: '+nums.join(', ')+'\n\nREFERENCE LIST\n'+refs+'\n\nCITING SENTENCES FROM THE PAPER\n'+(lines.join('\n')||'(none extracted)')+
- '\n\nTASK\n1. Group the references into 3 to 8 themes. Each reference belongs to at most one theme. Leave out references with too little information.\n2. List relations between pairs of references that the text above supports.\nRelation types:\n- builds_on: "from" extends, follows up or reproduces "to" (to is the earlier work)\n- theory_for: "from" gives the theory or model used to explain "to"\n- reviews: "from" is a review that covers "to"\n- same_method: both use the same technique or analysis\n- same_system: both study the same material, sample or system\n- supports: their results agree\n- contrasts: their results conflict, or they offer competing explanations\nRules: use only the valid numbers. At most '+limit+' relations. Each reason has at most 18 words and names the evidence (a shared citing sentence, the titles, the materials). Prefer fewer, well-supported relations.\n\nReply with JSON only:\n{"clusters":[{"label":"short theme","refs":[1,2],"summary":"one sentence"}],"relations":[{"from":1,"to":2,"type":"same_method","reason":"..."}]}'
+ let limit=Math.min(120,Math.max(10,nums.length*2))
+ return 'PAPER: '+JSON.stringify(p.title||'')+'\nValid reference numbers: '+nums.join(', ')+'\n\nREFERENCE LIST (numbers are the paper\'s own)\n'+refs+
+ (text?'\n\nMAIN TEXT OF THE PAPER (page markers look like [[page 2]]; citations appear as [n] or (n))\n'+text+(body.length>text.length?'\n[main text shortened]':''):'\n\nCITING SENTENCES FROM THE PAPER\n'+(lines.join('\n')||'(none extracted)'))+
+ '\n\nTASK\nRead the main text and work out how the paper uses and connects its references.\n'+
+ '1. "uses": for each reference the text cites, one phrase of at most 12 words saying what the paper cites it for, and the page of the first such mention.\n'+
+ '2. "relations": pairs of references that the main text connects. Types:\n'+
+ '- same_claim: cited together as support for the same specific statement\n'+
+ '- supports: the paper presents one as confirming or agreeing with the other\n'+
+ '- contrasts: the paper presents them as conflicting results or competing explanations\n'+
+ '- builds_on: "from" extends or follows up "to"\n'+
+ '- theory_for: "from" provides the theory or model the paper uses to explain the results of "to"\n'+
+ '- same_method: the paper says they use the same technique\n'+
+ '- same_system: the paper says they study the same material, sample or system\n'+
+ '- reviews: "from" is a review the paper cites for the topic of "to"\n'+
+ 'For a group cited together for one statement you may give "refs":[a,b,c] instead of "from" and "to" (at most 6 numbers). For every relation give "quote": a verbatim excerpt of at most 30 words from the main text that shows the connection, "page": its page number, and "reason": at most 15 words in your own words.\n'+
+ '3. "clusters": 3 to 8 themes that follow the paper\'s own argument, each with the references the paper discusses under it and a one-sentence summary.\n'+
+ 'Rules: use only the valid reference numbers. Only relations the main text supports; do not infer relations from titles alone. At most '+limit+' relations.\n\n'+
+ 'Reply with JSON only:\n{"uses":[{"ref":1,"use":"...","page":1}],"relations":[{"from":1,"to":2,"type":"contrasts","quote":"...","page":2,"reason":"..."},{"refs":[3,4,5],"type":"same_claim","quote":"...","page":1,"reason":"..."}],"clusters":[{"label":"...","refs":[1,2],"summary":"..."}]}'
+}
+function normText(s){return String(s||'').toLowerCase().normalize('NFKD').replace(/\p{M}/gu,'').replace(/-\s*\n\s*/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim()}
+// true when most of the quote appears word for word in the paper
+function quoteFound(q,body){
+ let w=normText(q).split(' ').filter(Boolean);if(!w.length)return false
+ if(w.length<=5)return (' '+body+' ').includes(' '+w.join(' ')+' ')
+ let hit=0,all=0
+ for(let i=0;i+5<=w.length;i++){all++;if(body.includes(w.slice(i,i+5).join(' ')))hit++}
+ return hit/all>=.5
 }
 function parseJSON(text){
  let s=String(text||'').replace(/```(?:json)?/g,'').trim(),i=s.indexOf('{'),j=s.lastIndexOf('}')
  if(i<0||j<i)throw Error('Claude did not return a map. Try again.')
  try{return JSON.parse(s.slice(i,j+1))}catch{throw Error('Claude returned malformed JSON. Try again.')}
 }
-function cleanAI(raw,nums,model){
- let ok=new Set(nums),used=new Set(),seen=new Set(),relations=[]
+function cleanAI(raw,nums,model,body){
+ let ok=new Set(nums),used=new Set(),seen=new Set(),relations=[],nb=body?normText(body):''
  let clusters=(Array.isArray(raw?.clusters)?raw.clusters:[]).slice(0,10).map(c=>({
   label:String(c?.label||'Theme').slice(0,60),summary:String(c?.summary||'').slice(0,240),
   refs:[...new Set((Array.isArray(c?.refs)?c.refs:[]).map(Number))].filter(n=>ok.has(n)&&!used.has(n)&&used.add(n)).sort((a,b)=>a-b)})).filter(c=>c.refs.length)
  for(let x of Array.isArray(raw?.relations)?raw.relations:[]){
-  let a=+x?.from,b=+x?.to,t=String(x?.type||'')
-  if(!ok.has(a)||!ok.has(b)||a===b||!REL[t])continue
-  let k=REL[t][2]?a+'>'+b+t:Math.min(a,b)+'-'+Math.max(a,b)+t
-  if(seen.has(k))continue
-  seen.add(k);relations.push({from:a,to:b,type:t,reason:String(x.reason||'').slice(0,200)})
-  if(relations.length>=200)break
+  let t=String(x?.type||'');if(!REL[t])continue
+  let quote=String(x.quote||'').replace(/\s+/g,' ').trim().slice(0,300),page=Number.isInteger(+x.page)&&+x.page>0?+x.page:null
+  let verified=nb&&quote?quoteFound(quote,nb):null,reason=String(x.reason||'').slice(0,200)
+  let pairs=[]
+  if(Array.isArray(x.refs)){let g=[...new Set(x.refs.map(Number))].filter(n=>ok.has(n)).slice(0,6);for(let i=0;i<g.length;i++)for(let j=i+1;j<g.length;j++)pairs.push([g[i],g[j]])}
+  else pairs.push([+x.from,+x.to])
+  for(let [a,b] of pairs){
+   if(!ok.has(a)||!ok.has(b)||a===b)continue
+   let k=REL[t][2]?a+'>'+b+t:Math.min(a,b)+'-'+Math.max(a,b)+t
+   if(seen.has(k))continue
+   seen.add(k);relations.push({from:a,to:b,type:t,reason,quote,page,verified})
+  }
+  if(relations.length>=300)break
  }
- return {model:String(model||''),created:new Date().toISOString(),clusters,relations}
+ let uses={}
+ for(let u of Array.isArray(raw?.uses)?raw.uses:[]){let n=+u?.ref;if(ok.has(n)&&u.use&&!uses[n])uses[n]={text:String(u.use).slice(0,140),page:Number.isInteger(+u.page)&&+u.page>0?+u.page:null}}
+ return {model:String(model||''),created:new Date().toISOString(),source:nb?'text':'refs',clusters,relations,uses}
 }
 async function askClaude(key,model,system,prompt){
  let ctl=typeof AbortController!=='undefined'?new AbortController():null,timer=ctl&&setTimeout(()=>ctl.abort(),240000)
@@ -405,7 +446,7 @@ function escapeHTML(s){return String(s).replace(/[&<>"'{}]/g,c=>'&#'+c.charCodeA
 function publicMap(layers){
  let mine=layers?.mine?.groups?.length?layers.mine:null,ai=layers?.ai?.relations?.length?layers.ai:null
  if(!mine&&!ai)return ''
- let groups=mine?.groups||[],rels=(ai?.relations||[]).filter(x=>REL[x.type]),both=!!(mine&&ai)
+ let groups=mine?.groups||[],rels=(ai?.relations||[]).filter(x=>REL[x.type]&&x.verified!==false),both=!!(mine&&ai)
  let ids=[...new Set([...groups.flatMap(g=>g.nums),...rels.flatMap(x=>[x.from,x.to])].map(Number))].filter(n=>n>0).sort((a,b)=>a-b)
  let html='<section class="sho-map"><style>.sho-map svg{width:100%;background:#152d3a;border-radius:12px}.sho-map label{margin-right:1.2em}'+(both?'.sho-map:has(#sho-mine:not(:checked)) .sho-mine,.sho-map:has(#sho-ai:not(:checked)) .sho-ai{display:none}':'')+'</style><h2>Reference map</h2>'
  if(both)html+='<p><label><input type="checkbox" id="sho-mine" checked> My links</label><label><input type="checkbox" id="sho-ai" checked> AI-suggested relations</label></p>'
@@ -428,7 +469,7 @@ function publicMap(layers){
   html+='</svg>'
  }
  if(mine)html+='<div class="sho-mine"><h3>My links</h3><p>References I marked together while reading, with the page of the passage.</p><ul>'+groups.map(g=>'<li>p. '+Number(g.page)+' · '+g.nums.map(n=>'['+Number(n)+']').join(' ')+'</li>').join('')+'</ul></div>'
- if(ai)html+='<div class="sho-ai"><h3>AI-suggested relations</h3><p>Suggested by '+escapeHTML(ai.model||'Claude')+' from the reference list and citing sentences. Not checked against the cited papers.</p><ul>'+rels.map(x=>'<li>['+Number(x.from)+'] '+escapeHTML(REL[x.type][3])+' ['+Number(x.to)+']. '+escapeHTML(x.reason)+'</li>').join('')+'</ul></div>'
+ if(ai)html+='<div class="sho-ai"><h3>AI-suggested relations</h3><p>Suggested by '+escapeHTML(ai.model||'Claude')+' after reading the main text of this paper. Each relation rests on a passage of the paper; the cited papers themselves were not checked.</p><ul>'+rels.map(x=>'<li>['+Number(x.from)+'] '+escapeHTML(REL[x.type][3])+' ['+Number(x.to)+']. '+escapeHTML(x.reason)+(x.page?' (p. '+Number(x.page)+')':'')+'</li>').join('')+'</ul></div>'
  return html+'</section>'
 }
 function makePublic(p,text,layers){
@@ -630,6 +671,8 @@ async function openSHO(reader){
  .memo{position:absolute;pointer-events:auto;text-align:right;font-size:13px;line-height:1.35;padding:0 10px 0 4px;white-space:pre-wrap;overflow-wrap:anywhere;outline:none;border-radius:4px;cursor:text}
  .memo:hover,.memo:focus{background:var(--bg2)}
  .memo:empty::before{content:'Add a note';color:var(--mut)}
+ .quote{margin:-2px 0 8px 14px;padding-left:10px;border-left:2px solid var(--line);color:var(--mut);font-size:12.5px;white-space:pre-wrap}
+ .use{font-size:12px;color:var(--mut);font-style:italic;margin:1px 0}
  `))
  function add(parent,tag,text,cls){let e=html(doc,tag,text,cls);parent.append(e);return e}
  let pane=add(root,'section'),pop=add(root,'div','','pop'),stripEl=add(root,'div','','strip'),bar=add(root,'nav')
@@ -1245,6 +1288,8 @@ async function openSHO(reader){
     if(i.title)add(cite,'span',(i.authors?'. ':'')+i.title,'ti')
     if(src.length){cite.append(doc.createTextNode(i.authors||i.title?(i.title?'. ':', '):''));for(let [c,t] of src)add(cite,'span',t,c)}
    }else cite.textContent=i.raw||'Reference '+n
+   let use=p.ai?.uses?.[n]
+   if(use){let u=add(bd,'div','In this paper: '+use.text,'use');if(use.page)btn(u,'p. '+use.page,()=>jump(use.page,false),'mini')}
    let meta=add(bd,'div','','meta')
    if(i.doi)add(meta,'span','DOI','tag')
    for(let k of ['first','pi','material','technique','conditions'])if(r[k])add(meta,'span',(k==='pi'?'PI ':k==='first'?'First ':'')+r[k],'tag')
@@ -1333,6 +1378,34 @@ async function openSHO(reader){
   }
   return {list:[...list.values()],pages:Object.fromEntries(Object.entries(pages).map(([n,s])=>[n,[...s].sort((a,b)=>a-b)]))}
  }
+ // main text before the reference list, with linked citations written as [n]
+ async function bodyText(){
+  let parts=[],last=Math.min(pdf.numPages,p.refPage||pdf.numPages)
+  for(let i=1;i<=last&&!dead;i++){
+   let obj=await pdf.getPage(i),page=obj.wrappedJSObject||obj,vp=page.getViewport({scale:1}),c=await page.getTextContent(),items=(c.wrappedJSObject||c).items
+   let cut=i===last?Math.min(1.01,...Object.values(p.anchors).filter(a=>a.page===i).map(a=>a.y))-.02:1.01
+   let links=[];try{links=await pageLinks(i)}catch{}
+   let res=[];for(let L of links){let loc=await resolveDest(L.dest),n=loc&&refAt(loc);if(n!=null)res.push({rect:L.rect,n,used:false})}
+   let out=''
+   for(let j=0;j<items.length;j++){
+    let it=items[j];if(!it||it.str==null)continue
+    let x=it.transform[4],y=it.transform[5],v=vp.convertToViewportPoint(x,y);if(v[1]/vp.height>cut)continue
+    let s=it.str,h=Math.abs(it.height||it.transform[3]||8),wd=it.width||0
+    let hits=res.filter(L=>!L.used&&Math.min(x+wd,L.rect[2])-Math.max(x,L.rect[0])>-.5&&Math.min(y+h,L.rect[3])-Math.max(y-.25*h,L.rect[1])>0)
+    if(hits.length){
+     hits.forEach(L=>L.used=true)
+     let ns=[...new Set(hits.map(L=>L.n))],t=s.trim()
+     if(!textCites(s).length){
+      if(/^[\d\s,;–—−\-]+$/.test(t)){let exp=[];try{exp=citations(t)}catch{};s=' ['+[...new Set([...exp,...ns])].sort((a,b)=>a-b).join(', ')+'] '}
+      else s=s+' ['+ns.sort((a,b)=>a-b).join(', ')+'] '
+     }
+    }
+    out+=s+(it.hasEOL?'\n':'')
+   }
+   parts.push('[[page '+i+']]\n'+out.replace(/[ \t]+/g,' ').replace(/\n{3,}/g,'\n\n').trim())
+  }
+  return parts.join('\n\n')
+ }
  async function apiKey(){
   let k=claudeKey||pref('apiKey','');if(k)return k
   let obj={value:''}
@@ -1350,14 +1423,18 @@ async function openSHO(reader){
   let key=await apiKey();if(!key)return
   busy=true
   try{
-   note.textContent='Reading the citing sentences…'
+   note.textContent='Collecting the main text…'
+   let body=await bodyText()
    cites??=await citeIndex()
-   note.textContent='Asking Claude about '+nums.length+' references. This usually takes under a minute.'
+   let pages=(body.match(/\[\[page \d+\]\]/g)||[]).length
+   note.textContent='Claude is reading '+pages+' page'+(pages===1?'':'s')+' of main text and '+nums.length+' references. This can take a minute or two.'
    let model=String(pref('model','claude-sonnet-5-6')).trim()||'claude-sonnet-5-6'
-   let raw=await askClaude(key,model,AI_SYSTEM,aiPrompt(p,nums,cites))
-   p.ai=cleanAI(raw,nums,model)
+   let raw=await askClaude(key,model,AI_SYSTEM,aiPrompt(p,nums,body,cites))
+   p.ai=cleanAI(raw,nums,model,body)
    if(!p.ai.relations.length&&!p.ai.clusters.length)throw Error('Claude found no supported relations for this paper.')
-   mapState.ai=true;save(true);busy=false;mapScreen();msg('AI map · '+p.ai.relations.length+' relations')
+   mapState.ai=true;save(true);busy=false;mapScreen()
+   let bad=p.ai.relations.filter(x=>x.verified===false).length
+   msg('AI map · '+p.ai.relations.length+' relations'+(bad?' · '+bad+' unconfirmed':''))
   }catch(e){note.textContent=e.message}finally{busy=false}
  }
  function mapScreen(){
@@ -1365,14 +1442,14 @@ async function openSHO(reader){
   let row=add(pane,'div','','row')
   btn(row,p.map?'Rebuild my links':'Build my links',()=>{p.map=graphData(p);save(true);mapScreen()},'primary')
   let note
-  btn(row,p.ai?'Regenerate AI relations':'Generate AI relations',()=>generateAI(note),'ghost')
+  btn(row,p.ai?'Read again with Claude':'Read the paper with Claude',()=>generateAI(note),'ghost').title='Claude reads the main text and connects the references the paper discusses together, quoting the passage for each link'
   let model=add(row,'input');model.value=pref('model','claude-sonnet-5-6');model.title='Claude model used for AI relations';model.setAttribute('aria-label','Claude model')
   model.style.width='170px'
   model.addEventListener('change',()=>setPref('model',model.value.trim()||'claude-sonnet-5-6'))
   if(claudeKey||pref('apiKey',''))btn(row,'Forget API key',()=>{claudeKey='';setPref('apiKey','');mapScreen()})
   if(p.ai)btn(row,'Delete AI map',()=>{if(w.confirm('Delete the AI relations for this paper? Your own links stay.')){delete p.ai;save(true);mapScreen()}},'danger')
   note=add(pane,'small','')
-  if(!p.map&&!p.ai){add(pane,'p','Build my links draws the groups you marked. Generate AI relations asks Claude to suggest themes and relations from the reference list and the citing sentences, shown as a separate layer.');return}
+  if(!p.map&&!p.ai){add(pane,'p','Build my links draws the groups you marked. Read the paper with Claude sends the main text and reference list to Claude, which connects the references the way the paper discusses them and quotes the passage behind each connection. Its map is a separate layer you can switch on and off.');return}
   let groups=p.map?.groups||[]
   let numbers=[...new Set([...refNumbers(),...groups.flatMap(g=>g.nums),...(p.ai?.clusters||[]).flatMap(c=>c.refs)])].sort((a,b)=>a-b)
   drawGraph(doc,add(pane,'div'),{numbers,groups,ai:p.ai},{state:mapState,label:refText,cites:cites?.pages,go:n=>jump(n,false),focusRef:n=>{let a=p.anchors[n];if(a)return focusRefs([{...a,n}])}})
